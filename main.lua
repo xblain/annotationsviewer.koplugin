@@ -1232,8 +1232,10 @@ local function measureNoteHeight(note, width, skip_title, skip_info)
     return h
 end
 
--- Measured heights, kept across refreshes. Invalidated per note when its text changes and
--- for all notes when anything that affects layout changes (see getLayoutSignature).
+-- Measured heights, kept across refreshes and until the book changes: the list makes new entries
+-- each time it opens, so they are kept by the annotation as it was read from the book (note.src,
+-- which stays in memory). Invalidated per note when a text on it changes and for all notes when
+-- anything that affects layout changes (see getLayoutSignature).
 local _note_height_cache = setmetatable({}, { __mode = "k" })
 
 local function getLayoutSignature(width)
@@ -1251,11 +1253,14 @@ local function getLayoutSignature(width)
 end
 
 local function getNoteHeight(note, width, skip_title, skip_info, signature)
-    local entry = _note_height_cache[note]
+    local id = note.src or note
+    local entry = _note_height_cache[id]
     if not entry or entry.sig ~= signature
-            or entry.hl ~= note.highlighted_text or entry.un ~= note.user_note then
-        entry = { sig = signature, hl = note.highlighted_text, un = note.user_note }
-        _note_height_cache[note] = entry
+            or entry.hl ~= note.highlighted_text or entry.un ~= note.user_note
+            or entry.title ~= note.book_title or entry.authors ~= note.book_authors then -- edited book info
+        entry = { sig = signature, hl = note.highlighted_text, un = note.user_note,
+            title = note.book_title, authors = note.book_authors }
+        _note_height_cache[id] = entry
     end
     local key = (skip_title and 2 or 0) + (skip_info and 1 or 0)
     local h = entry[key]
@@ -2015,10 +2020,16 @@ end
 -- a "hide these" key (kind .. "_exclude"), as books and tags. A book without a value counts as ""
 -- (shown as "None").
 NotesListWidget.META_KINDS = { "authors", "series", "languages" }
+-- The same table for the same text (it is asked for every annotation, several times per screen):
+-- don't change what it returns.
+NotesListWidget._meta_cache = { authors = {}, one = {} }
 function NotesListWidget.metaValues(note, kind)
+    local cache = NotesListWidget._meta_cache
     if kind == "authors" then
-        local out = {}
         local a = note.book_authors
+        local out = cache.authors[a or ""]
+        if out then return out end
+        out = {}
         if type(a) == "string" and a ~= "Unknown" then
             for name in a:gmatch("[^\n]+") do
                 name = name:match("^%s*(.-)%s*$")
@@ -2026,11 +2037,14 @@ function NotesListWidget.metaValues(note, kind)
             end
         end
         if #out == 0 then out[1] = "" end
+        cache.authors[a or ""] = out
         return out
     end
     local v
     if kind == "series" then v = note.book_series else v = note.book_language end
-    return { type(v) == "string" and v or "" }
+    if type(v) ~= "string" then v = "" end
+    if not cache.one[v] then cache.one[v] = { v } end
+    return cache.one[v]
 end
 function NotesListWidget.metaLabel(v) return v == "" and _("None") or v end
 -- whether a note passes the author / series / language filters
@@ -4970,7 +4984,7 @@ function AllNotesViewer.listNote(note, book, book_tags)
         highlighted_text = note.text, user_note = note.notes,
         datetime = note.datetime, drawer = note.drawer, color = note.color,
         bookmark = note.bookmark, bm_text = note.bm_text, page_label = note.page_label,
-        legacy = note.legacy, tags = all_tags,
+        legacy = note.legacy, tags = all_tags, src = note,
     }
 end
 function AllNotesViewer:showNotesForBook(book_path, book_title, raw_annotations, tab)
@@ -6787,6 +6801,7 @@ function FilterScreen:build()
                 for j = 1, #vals do
                     if vals[j] ~= "" then has_value = true end
                 end
+                if has_value then break end
             end
             local filtered = (type(af[kind]) == "table" and next(af[kind])) or (type(af[exc]) == "table" and next(af[exc]))
             if has_value or filtered then

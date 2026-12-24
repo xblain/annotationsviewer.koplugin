@@ -56,6 +56,8 @@ local real = {
         end
         return out
     end },
+    ["ui/size"] = setmetatable({ padding = { default = 5, small = 2 }, line = { thin = 1, medium = 2 } }, { __index = function() return stub() end }),
+    ["ui/widget/textboxwidget"] = TextWidget,
     ["logger"] = { info = function() end, warn = function() end, dbg = function() end },
     ["datastorage"] = { getSettingsDir = function() return "/tmp" end, getDataDir = function() return "/tmp" end },
     -- a settings file that remembers what is saved while the tests run
@@ -1185,6 +1187,26 @@ do
         check("scan: a folder asked often is listed once", looks <= LW.SCAN_LIST_AFTER + 2, looks)
         os.execute("rm -r '" .. root .. "'")
     end
+end
+
+-- heights stay known when the list is opened again, and are measured again when they can differ
+do
+    local LW, VG = T.NotesListWidget, T.listNote
+    local measured, TW = 0, real["ui/widget/textwidget"]
+    local orig_new = TW.new
+    TW.new = function(...) measured = measured + 1; return orig_new(...) end
+    local src = { text = "some words that nobody measured before now", notes = "", datetime = "2026-01-01", drawer = "lighten", color = "red" }
+    local function open(title)
+        local e = VG(src, { title = title or "T", authors = "A", path = "/t" })
+        local w = setmetatable({ filtered_notes = { e }, note_width = 500, content_height = 700, single_book = false }, { __index = LW })
+        measured = 0
+        w:paginate()
+        return measured
+    end
+    open()
+    check("heights: opening again measures nothing", open() == 0, measured)
+    check("heights: a new book title is measured", open("Another title altogether") > 0)
+    TW.new = orig_new
 end
 
 -- Reload / Go to: the list opens again with its filter, tab and page
