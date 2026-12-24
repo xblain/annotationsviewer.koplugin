@@ -1146,6 +1146,47 @@ do
     check("same title: marks per book", LW.markKey(twins[2], false, SS.parse("book:asc")) ~= LW.markKey(twins[3], false, SS.parse("book:asc")))
 end
 
+-- a library scan with what it knows about folders finds the same as looking at every file
+do
+    local LW = T.NotesListWidget
+    local lfsx = real["libs/libkoreader-lfs"]
+    if type(lfsx) == "table" and rawget(lfsx, "dir") then
+        local root = os.tmpname(); os.remove(root)
+        os.execute("mkdir -p '" .. root .. "/a/One.sdr' '" .. root .. "/b'")
+        local function touch(p) local f = io.open(p, "w"); f:write("x"); f:close() end
+        touch(root .. "/a/One.epub"); touch(root .. "/a/Élan.epub"); touch(root .. "/a/two.epub")
+        local paths = { "/a/One.epub", "/a/One.sdr", "/a/two.epub", "/a/two.sdr", "/a/Élan.epub", "/a/Élan.sdr", "/a/none.epub",
+            "/b/none.sdr", "/gone/deep/x.sdr", "/gone/deep/y.sdr", "/gone/other/z.sdr", "/a/One.epub/x" }
+        local saved_after, wrong = LW.SCAN_LIST_AFTER, {}
+        for _, after in ipairs({ 1, 3, 100 }) do
+            LW.SCAN_LIST_AFTER = after
+            local scan = LW.newScan()
+            for _ = 1, 2 do
+                for _, p in ipairs(paths) do
+                    if scan.absent(root .. p) ~= (lfsx.attributes(root .. p, "mode") == nil) then wrong[#wrong + 1] = after .. p end
+                end
+            end
+        end
+        LW.SCAN_LIST_AFTER = saved_after
+        check("scan: the same answer as looking at each file", #wrong == 0, table.concat(wrong, " "))
+        check("scan: no folder in the path: not sure", LW.newScan().absent("x.epub") == false)
+        -- below a missing folder nothing is looked at
+        local looks, orig = 0, lfsx.attributes
+        lfsx.attributes = function(...) looks = looks + 1; return orig(...) end
+        local scan = LW.newScan()
+        scan.absent(root .. "/gone/1/x.sdr")
+        looks = 0
+        for i = 2, 50 do scan.absent(root .. "/gone/" .. i .. "/x.sdr") end
+        local below = looks
+        looks = 0
+        for i = 1, 50 do scan.absent(root .. "/a/" .. i .. ".sdr") end
+        lfsx.attributes = orig
+        check("scan: nothing asked below a missing folder", below == 0, below)
+        check("scan: a folder asked often is listed once", looks <= LW.SCAN_LIST_AFTER + 2, looks)
+        os.execute("rm -r '" .. root .. "'")
+    end
+end
+
 -- Reload / Go to: the list opens again with its filter, tab and page
 do
     local LW = T.NotesListWidget

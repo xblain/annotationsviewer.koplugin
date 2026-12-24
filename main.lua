@@ -4039,12 +4039,67 @@ end
 -- Returns a key for the current state of a book's sidecar, plus the sidecar path.
 -- The second value is false when the book definitely has no sidecar (so no annotations),
 -- and nil when that can't be determined (KOReader < 2023).
+-- What one library scan knows about folders, so it asks the storage as little as possible. Most
+-- books have no sidecar, and looking at every place one could be takes about ten file checks per
+-- book, each time the list opens. Here a folder that is missing is remembered (nothing below it is
+-- looked at), and a folder asked about often is listed once, which answers for all its books.
+-- scan.absent(path): true only when the file or folder is surely not there.
+NotesListWidget.SCAN_LIST_AFTER = 6 -- checks in a folder before it is listed (about two books)
+function NotesListWidget.newScan()
+    local scan, asked = {}, {}
+    local folders = {} -- [folder] = false: missing; true: it is there; table: the names in it
+    local function above(dir) return dir:match("^(.+)/[^/]+$") end
+    local function missing(dir) -- this folder, or one above it
+        while dir do
+            if folders[dir] == false then return true elseif folders[dir] then return false end
+            dir = above(dir)
+        end
+        return false
+    end
+    -- whether a folder is there; a missing one is put down as the topmost folder that is missing
+    local function look(dir)
+        if lfs.attributes(dir, "mode") then folders[dir] = true; return true end
+        folders[dir] = false
+        local up = above(dir)
+        if up and folders[up] == nil then look(up) end
+        return false
+    end
+    local function names(dir)
+        local ok, found = pcall(function()
+            local t = {}
+            for name in lfs.dir(dir) do t[name] = true; t[name:lower()] = true end
+            return t
+        end)
+        return ok and found or true -- can't be listed: each file is looked at
+    end
+    function scan.absent(path)
+        local dir, name = path:match("^(.+)/([^/]+)$")
+        if not dir then return false end
+        if missing(dir) then return true end
+        asked[dir] = (asked[dir] or 0) + 1
+        if asked[dir] == NotesListWidget.SCAN_LIST_AFTER and look(dir) then folders[dir] = names(dir) end
+        local known = folders[dir]
+        if type(known) == "table" then
+            if known[name] or known[name:lower()] then return false end
+            -- letters outside ASCII: some storage keeps them in another case or form, so look
+            if not name:find("[\128-\255]") then return true end
+        end
+        if lfs.attributes(path, "mode") then
+            if not known then folders[dir] = true end
+            return false
+        end
+        if known == nil then look(dir) end
+        return true
+    end
+    return scan
+end
 -- The sidecar is the one KOReader's DocSettings:open would read, found without its side effects
 -- (open() deletes empty or broken files): every place KOReader keeps one (book folder, docsettings
 -- folder, hash folder when in use, history folder, and their ".old" backups), the most recently
 -- changed first; a backup never goes before its own file.
 -- Returns those files, most recent first, or errors when KOReader has no such API (before 2024).
-function NotesListWidget.sidecarCandidates(book_path)
+-- scan: the folder listings of a library scan (newScan), to leave out places that aren't there.
+function NotesListWidget.sidecarCandidates(book_path, scan)
     if type(book_path) ~= "string" or book_path == "" or not DocSettings.findSidecarFile then error("no API") end
     local name = DocSettings.getSidecarFilename(book_path)
     local list = {}
@@ -4056,40 +4111,52 @@ function NotesListWidget.sidecarCandidates(book_path)
         if backup and prev and prev.path .. ".old" == path then
             if prev.mtime < attr.modification then prev.mtime = attr.modification end
         end
-        table.insert(list, { path = path, mtime = attr.modification, size = attr.size, prio = #list + 1 })
+        table.insert(list, { path = path, mtime = attr.modification, size = attr.size, prio = #list + 1,
+            stamp = attr.modification .. ":" .. attr.size }) -- as fileStamp
         return true
     end
+    local function there(path) return not (scan and scan.absent(path)) end
     local doc_dir = DocSettings:getSidecarDir(book_path, "doc")
-    add(doc_dir .. "/" .. name); add(doc_dir .. "/" .. name .. ".old", true)
-    add(doc_dir .. "/" .. (book_path:match("([^/]+)$") or "") .. ".lua")
+    if there(doc_dir) then
+        add(doc_dir .. "/" .. name); add(doc_dir .. "/" .. name .. ".old", true)
+        add(doc_dir .. "/" .. (book_path:match("([^/]+)$") or "") .. ".lua")
+    end
     local dir_dir = DocSettings:getSidecarDir(book_path, "dir")
-    add(dir_dir .. "/" .. name); add(dir_dir .. "/" .. name .. ".old", true)
+    if there(dir_dir) then
+        add(dir_dir .. "/" .. name); add(dir_dir .. "/" .. name .. ".old", true)
+    end
     -- the hash folder when it is in use, as open() does (KOReader reads a few small parts of the
     -- book for its name once and keeps that in memory)
     if DocSettings.isHashLocationEnabled and DocSettings.isHashLocationEnabled() then
         local hash_dir = DocSettings:getSidecarDir(book_path, "hash")
-        add(hash_dir .. "/" .. name); add(hash_dir .. "/" .. name .. ".old", true)
+        if there(hash_dir) then
+            add(hash_dir .. "/" .. name); add(hash_dir .. "/" .. name .. ".old", true)
+        end
     end
     if DocSettings.getHistoryPath then
         local hist = DocSettings:getHistoryPath(book_path)
-        if hist ~= "" then add(hist); add(hist .. ".old", true) end
+        if hist ~= "" then
+            if there(hist) then add(hist) end
+            if there(hist .. ".old") then add(hist .. ".old", true) end
+        end
     end
-    add(book_path .. ".kpdfview.lua")
+    if there(book_path .. ".kpdfview.lua") then add(book_path .. ".kpdfview.lua") end
     table.sort(list, function(a, b)
         if a.mtime == b.mtime then return a.prio < b.prio end
         return a.mtime > b.mtime
     end)
     return list
 end
-local function getSidecarKey(book_path)
-    local ok, sidecar = pcall(function()
-        local list = NotesListWidget.sidecarCandidates(book_path)
+-- scan: see sidecarCandidates.
+local function getSidecarKey(book_path, scan)
+    local ok, sidecar, stamp = pcall(function()
+        local list = NotesListWidget.sidecarCandidates(book_path, scan)
         for i = 1, #list do
-            if list[i].size > 0 then return list[i].path end -- open() skips empty files
+            if list[i].size > 0 then return list[i].path, list[i].stamp end -- open() skips empty files
         end
     end)
-    local stamp = ok and type(sidecar) == "string" and fileStamp(sidecar)
-    if stamp then return stamp, sidecar end
+    if ok and sidecar then return stamp, sidecar end
+    if ok and scan then return "none", false end -- the scan skips this book: no need for its own key
     -- Fall back to the book file itself. false: KOReader looked and there is no sidecar;
     -- nil: it couldn't look (`a and false or nil` would always give nil)
     local none = nil
@@ -4793,18 +4860,21 @@ function AllNotesViewer:findAllNotes()
 
     -- Helper: load annotations for a path and add to notes_data if any found
     local added = {} -- real paths of the books already listed
-    local function addBook(book_path)
+    local scan = NotesListWidget.newScan()
+    local open_ui -- the open book's ReaderUI: that book is listed first, from memory
+    local function addBook(book_path, live_ui)
         if seen[book_path] then return end
         seen[book_path] = true
+        if not live_ui and scan.absent(book_path) then return end
+        local key, sidecar = getSidecarKey(book_path, not live_ui and scan or nil)
+        -- Books without a sidecar have no annotations: skip opening their settings
+        if sidecar == false and not live_ui then return end
+        if not lfs.attributes(book_path, "mode") then return end
         -- another spelling of a book already listed; one that found nothing doesn't count, as
         -- KOReader may keep the sidecar under the other spelling
         local real = NotesListWidget.realPath(book_path)
         if added[real] then return end
-        if not lfs.attributes(book_path, "mode") then return end
-        local live_ui = getLiveReader(book_path)
-        local key, sidecar = getSidecarKey(book_path)
-        -- Books without a sidecar have no annotations: skip opening their settings
-        if sidecar == false and not live_ui then return end
+        if open_ui and not live_ui and NotesListWidget.samePath(open_ui.document.file, book_path) then return end
         local annotations
         if live_ui then
             -- The open book's sidecar is only written on close/autosave: use what's in memory
@@ -4823,6 +4893,13 @@ function AllNotesViewer:findAllNotes()
                 tags = book_info.tags, notes = annotations,
             })
         end
+    end
+
+    do
+        local ReaderUI = require("apps/reader/readerui")
+        local file = ReaderUI and ReaderUI.instance and ReaderUI.instance.document and ReaderUI.instance.document.file
+        open_ui = type(file) == "string" and getLiveReader(file) or nil
+        if open_ui then addBook(file, open_ui) end
     end
 
     -- Source 1: cover browser book info databases (every book ever shown in the file browser).
@@ -4863,8 +4940,7 @@ function AllNotesViewer:findAllNotes()
         end
     end
 
-    savePersistentCache(scanned)
-    return notes_data
+    return notes_data, scanned
 end
 -- Tags from a book or an annotation: a list, or one string split at , ; | tab or newline.
 function AllNotesViewer.splitTags(val)
@@ -4920,7 +4996,7 @@ function AllNotesViewer:showAllNotes(tab)
     if not _persist then
         loading = NotesListWidget.States.loading()
     end
-    local all_notes_by_book = self:findAllNotes()
+    local all_notes_by_book, scanned = self:findAllNotes()
     local notes_list = {}
     for _, book_data in ipairs(all_notes_by_book) do
         local book = { title = book_data.title, authors = book_data.authors, filename = book_data.filename, path = book_data.path,
@@ -4938,6 +5014,9 @@ function AllNotesViewer:showAllNotes(tab)
         active_filter = place and place.filter or (tab and { notes_presence = tab }) or nil }
     if loading then UIManager:close(loading) end
     UIManager:show(widget)
+    -- the cache on disk is written once the list is on screen
+    if UIManager.tickAfterNext then UIManager:tickAfterNext(function() savePersistentCache(scanned) end)
+    else savePersistentCache(scanned) end
 end
 -- Annotation sheet and Filter & sort screen (in a block to stay under Lua's 200-locals limit)
 do
