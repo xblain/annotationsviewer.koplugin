@@ -1094,6 +1094,58 @@ do
     UI.show = saved_show
 end
 
+-- different books with the same title are told apart; the same book in two files stays one
+do
+    local LW, SS, UI = T.NotesListWidget, T.SortState, T.UIManager
+    local function bk(path, title, authors, date)
+        return { book_path = path, book_filename = path:sub(2), book_title = title, book_authors = authors,
+            datetime = date or "2026-01-01", highlighted_text = path }
+    end
+    local twins = LW.setBookKeys({
+        bk("/a.epub", "Works", "Ann\nCy", "2026-01-04"), bk("/b.epub", "Works", "Bob", "2026-01-03"),
+        bk("/a.epub", "Works", "Ann\nCy", "2026-01-02"), bk("/n.pdf", "Works", "Unknown", "2026-01-01"),
+        bk("/s.epub", "Solo", "Ann"), bk("/s.pdf", "Solo", "Ann"),
+    })
+    check("same title: own names", twins[1].book_key == "Works · Ann, Cy" and twins[2].book_key == "Works · Bob"
+        and twins[4].book_key == "Works · n.pdf", tostring(twins[1].book_key))
+    check("same title and author (EPUB and PDF): one book", twins[5].book_key == nil and twins[6].book_key == nil)
+    local function shown(af)
+        local w = setmetatable({ notes_list = twins, active_filter = af }, { __index = LW })
+        w:applyFilter()
+        local out = {}
+        for i, n in ipairs(w.filtered_notes) do out[i] = n.highlighted_text end
+        return table.concat(out, ","), w
+    end
+    check("same title: only Bob's", shown({ books = { ["Works · Bob"] = true } }) == "/b.epub")
+    check("same title: hide Bob's", shown({ books_exclude = { ["Works · Bob"] = true } }) == "/a.epub,/a.epub,/n.pdf,/s.epub,/s.pdf")
+    check("same title: a filter saved with the title has them all", shown({ books = { Works = true } }) == "/a.epub,/b.epub,/a.epub,/n.pdf")
+    check("a filter saved with the full name still fits a title that is no longer shared",
+        shown({ books = { ["Solo · Ann"] = true } }) == "/s.epub,/s.pdf")
+    -- sorted by title and then by date the books are not mixed
+    table.sort(twins, SS.build("book:asc,date:desc"))
+    local order = {}
+    for i, n in ipairs(twins) do order[i] = n.highlighted_text end
+    check("same title: sorted book by book", table.concat(order, ","):find("/a.epub,/a.epub,/b.epub,/n.pdf", 1, true) ~= nil, table.concat(order, ","))
+    -- the picker: one row each, chosen ones under the names of now
+    local saved_show, picker = rawget(UI, "show"), nil
+    UI.show = function(_, w) picker = w end
+    local w = select(2, shown({ books = { Works = true, ["Solo · Ann"] = true } }))
+    w.tabKey = function() return "all" end
+    w:showBookPicker(function() end)
+    UI.show = saved_show
+    local rows = {}
+    for i, it in ipairs(picker.items) do rows[i] = it.title .. "/" .. tostring(it.subtitle) .. "/" .. it.count end
+    check("same title: a row each in the picker", table.concat(rows, "|") == "Solo/Ann/2|Works/Ann et al./2|Works/Bob/1|Works/n.pdf/1", table.concat(rows, "|"))
+    local b = w.active_filter.books
+    check("same title: chosen rows are ticked", b["Works · Bob"] and b["Works · Ann, Cy"] and b["Works · n.pdf"] and b.Solo
+        and not b.Works and not b["Solo · Ann"])
+    check("same title: Cancel puts the filter back as it was", picker.saved_inc.Works and picker.saved_inc["Solo · Ann"]
+        and not picker.saved_inc["Works · Bob"] and rawget(picker, "saved_exc") == nil)
+    check("same title: count matches the picker", w:offeredCount("books", "books_exclude", LW.bookKeys) == 4)
+    -- a heading per book, also right under each other
+    check("same title: marks per book", LW.markKey(twins[2], false, SS.parse("book:asc")) ~= LW.markKey(twins[3], false, SS.parse("book:asc")))
+end
+
 -- Reload / Go to: the list opens again with its filter, tab and page
 do
     local LW = T.NotesListWidget

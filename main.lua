@@ -110,10 +110,11 @@ local function getRepeatInfoOnPage() return getSetting("repeat_info_on_page", ge
 -- extra space above a book title that is not at the top of the page
 local BOOK_GAP = Screen:scaleBySize(14)
 -- Which header rows an annotation leaves out, given what came right before it.
+-- (prev_title: that annotation's book, as note.book_key or its title; see setBookKeys)
 local function getHeaderSkips(note, is_first_on_page, prev_title, prev_info_key, dedup_fields)
     local skip_title = getHideDupTitle()
         and not (getRepeatTitleOnPage() and is_first_on_page)
-        and (note.book_title == prev_title)
+        and ((note.book_key or note.book_title) == prev_title)
     local skip_info = getHideDupInfo()
         and not (getRepeatInfoOnPage() and is_first_on_page)
         and (getNoteInfoKey(note, dedup_fields) == prev_info_key)
@@ -402,7 +403,11 @@ function SortState.keyCmp(key, a, b)
     if key == "date" then return SortState.cmp3(a.datetime or "", b.datetime or "")
     elseif key == "opened" then return SortState.cmp3(SortState.opened[a.book_path or ""] or 0, SortState.opened[b.book_path or ""] or 0)
     elseif key == "author" then return SortState.cmp3(lowerCached(a.book_authors), lowerCached(b.book_authors))
-    elseif key == "book" then return SortState.cmp3(normalizeBookTitle(a.book_title), normalizeBookTitle(b.book_title))
+    elseif key == "book" then
+        local c = SortState.cmp3(normalizeBookTitle(a.book_title), normalizeBookTitle(b.book_title))
+        -- different books with one title stay apart, also when a level after this one goes by date
+        if c == 0 and a.book_key ~= b.book_key then c = SortState.cmp3(a.book_key or "", b.book_key or "") end
+        return c
     elseif key == "file" then return SortState.cmp3(lowerCached(a.book_filename), lowerCached(b.book_filename))
     elseif key == "chapter" then return SortState.cmp3(a.chapter_rank or 0, b.chapter_rank or 0) end
     return 0
@@ -2045,6 +2050,58 @@ function NotesListWidget.metaMatches(af, note)
     end
     return true
 end
+-- Books are named by their title in filters. When different books share a title, the title alone
+-- would mix them up: those get a name of their own, with the author ("Collected Works · Ann"), or
+-- the file name for a book without one. The same title and author in two files (EPUB and PDF)
+-- stays one book. note.book_key is only set for those; every other book goes by its title.
+function NotesListWidget.fullBookName(n)
+    if n.book_full then return n.book_full end
+    local a = n.book_authors
+    if not a or a == "" or a == "Unknown" then a = n.book_filename or n.book_path end
+    if not a or not n.book_title then return n.book_title end
+    return n.book_title .. " · " .. a:gsub("%s*\n%s*", ", ")
+end
+function NotesListWidget.setBookKeys(notes)
+    local name_of, shared, by_path = {}, {}, {}
+    for i = 1, #notes do
+        local n = notes[i]
+        local t, p = n.book_title, n.book_path or ""
+        if t then
+            local full = by_path[p]
+            if not full or p == "" then full = NotesListWidget.fullBookName(n); by_path[p] = full end
+            n.book_full = full
+            if name_of[t] == nil then name_of[t] = full elseif name_of[t] ~= full then shared[t] = true end
+        end
+    end
+    for i = 1, #notes do
+        local n = notes[i]
+        n.book_key = n.book_title and shared[n.book_title] and NotesListWidget.fullBookName(n) or nil
+    end
+    return notes
+end
+-- Whether a filter's set of books has this annotation's book: by title (every book with that
+-- title: filters saved before, or saved while there was only one) or by its full name.
+function NotesListWidget.bookIn(set, n)
+    local t = n.book_title
+    if t == nil then return false end
+    return set[t] == true or set[n.book_key or NotesListWidget.fullBookName(n)] == true
+end
+-- Before the Books picker opens: the chosen books under the names the picker has for them now.
+function NotesListWidget:matchBookNames(set)
+    if type(set) ~= "table" or not next(set) then return end
+    local add, drop = {}, {}
+    for i = 1, #self.notes_list do
+        local n = self.notes_list[i]
+        local t, key = n.book_title, n.book_key or n.book_title
+        if t then
+            local full = NotesListWidget.fullBookName(n)
+            if key ~= t and set[t] then add[key], drop[t] = true, true end
+            if key == t and full ~= t and set[full] then add[t], drop[full] = true, true end
+        end
+    end
+    for k in pairs(drop) do set[k] = nil end
+    for k in pairs(add) do set[k] = true end
+end
 -- The chapter filter names chapters of the books chosen when it was set ("Chapter 1" of book A):
 -- with other books it would pick their chapters of that name, so it goes when the books change.
 function NotesListWidget.booksChanged(af)
@@ -2084,10 +2141,10 @@ function NotesListWidget:applyFilter()
             local af = self.active_filter
             -- Books include / exclude
             if af.books and next(af.books) then
-                match = af.books[note.book_title] == true
+                match = NotesListWidget.bookIn(af.books, note)
             end
             if match and af.books_exclude and next(af.books_exclude) then
-                if af.books_exclude[note.book_title] then match = false end
+                if NotesListWidget.bookIn(af.books_exclude, note) then match = false end
             end
             -- Authors, series, language
             if match then match = NotesListWidget.metaMatches(af, note) end
@@ -2199,7 +2256,7 @@ function NotesListWidget.markKey(note, single, levels)
     end
     if by == "date" then return (note.datetime or ""):sub(1, 7) end
     if by == "author" then return note.book_authors or "" end
-    return note.book_title or ""
+    return note.book_key or note.book_title or ""
 end
 -- Splits the list into pages. With a scrollbar style it first measures at the width beside the
 -- scrollbar; when everything fits on one page there is no scrollbar, so it measures again at the
@@ -2272,7 +2329,7 @@ function NotesListWidget:paginate()
             self.book_start_pages[#self.pages + 1] = true
         end
         prev_mark_key = mark_key
-        dedup_prev_title = note.book_title
+        dedup_prev_title = note.book_key or note.book_title
         dedup_prev_info_key = getNoteInfoKey(note, dedup_fields)
     end
     if #current_page_notes > 0 then table.insert(self.pages, current_page_notes) end
@@ -3005,7 +3062,7 @@ function NotesListWidget:updatePage()
         if prev_page and #prev_page > 0 then
             local prev_note = self.filtered_notes[prev_page[#prev_page]]
             if prev_note then
-                dedup_prev_title = prev_note.book_title
+                dedup_prev_title = prev_note.book_key or prev_note.book_title
                 dedup_prev_info_key = getNoteInfoKey(prev_note, dedup_fields)
                 prev_chapter = prev_note.chapter -- a continued chapter gets no heading (unless repeated)
             end
@@ -3032,7 +3089,7 @@ function NotesListWidget:updatePage()
             table.insert(tap_rows, { top = row_y, bottom = row_y + note_widget.dimen.h, note = note })
             row_y = row_y + note_widget.dimen.h
             if i == #page_indices then last_note_widget = note_widget end
-            dedup_prev_title = note.book_title
+            dedup_prev_title = note.book_key or note.book_title
             dedup_prev_info_key = getNoteInfoKey(note, dedup_fields)
         end
     end
@@ -4873,6 +4930,7 @@ function AllNotesViewer:showAllNotes(tab)
             table.insert(notes_list, AllNotesViewer.listNote(note, book, book_tags))
         end
     end
+    NotesListWidget.setBookKeys(notes_list)
     SortState.bm_tab = nil -- a new list starts sorted for the annotation tabs (see syncSortTab)
     NotesListWidget:sortNotesList(notes_list, SortState.get(false), false)
     local place = NotesListWidget.takePlace(nil, tab)
@@ -6799,13 +6857,20 @@ function FilterScreen:build()
             if SortState.bm_tab then return b end
             return a
         end
+        -- books compared by the names they have now (a title may have become shared since)
+        local function bookNames(f)
+            list:matchBookNames(f.books)
+            list:matchBookNames(f.books_exclude)
+            return f
+        end
+        local current = bookNames(deepCopy(list.active_filter) or {})
         for i, p in ipairs(presets) do
             local here = sortHere(p)
             -- compared the way it applies (an old or broken saved filter is cleaned up on applying)
             local pf = deepCopy(p.filter) or {}
             normalizeColorStyle(pf)
             NotesListWidget.dropStaleSearchOptions(pf)
-            local on = same(pf, list.active_filter or {}) and (not here
+            local on = same(bookNames(pf), current) and (not here
                 or SortState.normView(here, single) == SortState.normView(SortState.get(single), single))
             table.insert(chips, chip(p.name, on, function()
                 local presence = list.active_filter and list.active_filter.notes_presence
@@ -7846,7 +7911,7 @@ function NotesListWidget:offeredCount(inc_key, exc_key, keysOf)
     end
     return count
 end
-function NotesListWidget.bookKeys(n) return { n.book_title or _("Unknown") } end
+function NotesListWidget.bookKeys(n) return { n.book_key or n.book_title or _("Unknown") } end
 function NotesListWidget:pickerItems(items, inc_key, exc_key)
     local af = self.active_filter or {}
     local out = {}
@@ -7858,22 +7923,36 @@ function NotesListWidget:pickerItems(items, inc_key, exc_key)
     return out
 end
 function NotesListWidget:showBookPicker(on_done)
-    local by_title, items = {}, {}
+    local by_key, items = {}, {}
+    local af = self.active_filter or {}
+    self.active_filter = af
+    local before = NotesListWidget.deepCopy({ inc = af.books, exc = af.books_exclude }) -- for Cancel
+    self:matchBookNames(af.books)
+    self:matchBookNames(af.books_exclude)
     for _i, n in ipairs(self.notes_list) do
         local t = n.book_title or _("Unknown")
-        local it = by_title[t]
+        local key = n.book_key or t
+        local it = by_key[key]
         if not it then
             local a = NoteWrapper:new(n):getDisplayAuthors()
-            it = { key = t, title = t, subtitle = (a and a ~= "Unknown") and a or nil, count = 0, serif = true }
-            by_title[t] = it
+            if a == "Unknown" or a == "" then a = nil end
+            if n.book_key and not a then a = n.book_filename end -- tells it from the others with this title
+            it = { key = key, title = t, subtitle = a, count = 0, serif = true }
+            by_key[key] = it
             table.insert(items, it)
         end
         if self:countsHere(n) then it.count = it.count + 1 end
     end
     items = self:pickerItems(items, "books", "books_exclude")
-    table.sort(items, function(a, b) return normalizeBookTitle(a.title) < normalizeBookTitle(b.title) end)
-    UIManager:show(ListPicker:new{ list = self, title = _("Books"), items = items, inc_key = "books", exc_key = "books_exclude",
-        mode_labels = { _("Only these books"), _("Hide these books") }, search_hint = _("Search title or author"), on_done = on_done })
+    table.sort(items, function(a, b)
+        local ta, tb = normalizeBookTitle(a.title), normalizeBookTitle(b.title)
+        if ta ~= tb then return ta < tb end
+        return a.key < b.key
+    end)
+    local picker = ListPicker:new{ list = self, title = _("Books"), items = items, inc_key = "books", exc_key = "books_exclude",
+        mode_labels = { _("Only these books"), _("Hide these books") }, search_hint = _("Search title or author"), on_done = on_done }
+    picker.saved_inc, picker.saved_exc = before.inc, before.exc
+    UIManager:show(picker)
 end
 -- kind: "authors", "series" or "languages"
 function NotesListWidget:showMetaPicker(kind, on_done)
@@ -7911,10 +7990,10 @@ function NotesListWidget:showChapterPicker(on_done)
     local seen, items = {}, {}
     local book_filter = self.active_filter and self.active_filter.books
     for _i, n in ipairs(self.notes_list) do
-        if n.chapter and n.chapter ~= "" and (not book_filter or not next(book_filter) or book_filter[n.book_title]) then
+        if n.chapter and n.chapter ~= "" and (not book_filter or not next(book_filter) or NotesListWidget.bookIn(book_filter, n)) then
             local it = seen[n.chapter]
             if not it then
-                it = { key = n.chapter, title = n.chapter, group = n.book_title, count = 0 }
+                it = { key = n.chapter, title = n.chapter, group = n.book_key or n.book_title, count = 0 }
                 seen[n.chapter] = it
                 table.insert(items, it)
             end
@@ -7946,7 +8025,7 @@ function NotesListWidget:showTagPicker(on_done)
     local seen, items = {}, {}
     local book_filter = self.active_filter and self.active_filter.books
     for _i, n in ipairs(self.notes_list) do
-        if not book_filter or not next(book_filter) or book_filter[n.book_title] then
+        if not book_filter or not next(book_filter) or NotesListWidget.bookIn(book_filter, n) then
             for _j, tag in ipairs(NoteWrapper:new(n):getTags()) do
                 if tag ~= "" then
                     local it = seen[tag]
