@@ -1740,3 +1740,21 @@ msgstr ""
 #: main.lua:5447
 msgid "to the clipboard"
 msgstr ""
+
+msgid "Collections"
+msgstr ""
+
+msgid "%d collections"
+msgstr ""
+
+msgid "Only these collections"
+msgstr ""
+
+msgid "Hide these collections"
+msgstr ""
+
+msgid "Search collections"
+msgstr ""
+
+msgid "Favorites"
+msgstr ""

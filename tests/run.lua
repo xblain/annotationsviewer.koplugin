@@ -1148,6 +1148,40 @@ do
     check("same title: marks per book", LW.markKey(twins[2], false, SS.parse("book:asc")) ~= LW.markKey(twins[3], false, SS.parse("book:asc")))
 end
 
+-- filter by KOReader's collections
+do
+    local LW = T.NotesListWidget
+    local saved = real["readcollection"]
+    real["readcollection"] = { coll = { favorites = { ["/a"] = {} }, Study = { ["/a"] = {}, ["/b"] = {} }, Empty = {} } }
+    check("collections: of a book, sorted", table.concat(LW.collectionsOf("/a") or {}, ",") == "Study,favorites")
+    check("collections: in none", LW.collectionsOf("/c") == nil)
+    real["readcollection"] = { coll = false }
+    check("collections: KOReader without them", LW.collectionsOf("/a") == nil)
+    real["readcollection"] = saved
+    local clist = {
+        { book_title = "A", book_collections = { "Study", "favorites" }, highlighted_text = "a" },
+        { book_title = "B", book_collections = { "Study" }, highlighted_text = "b" },
+        { book_title = "C", highlighted_text = "c" },
+    }
+    local function cf(af)
+        local w = { notes_list = clist, active_filter = af }
+        LW.applyFilter(w)
+        local out = {}
+        for i, n in ipairs(w.filtered_notes) do out[i] = n.book_title end
+        return table.concat(out)
+    end
+    check("collections: only Study", cf({ collections = { Study = true } }) == "AB")
+    check("collections: hide favorites", cf({ collections_exclude = { favorites = true } }) == "BC")
+    check("collections: none", cf({ collections = { [""] = true } }) == "C")
+    local cw = setmetatable({ active_filter = { collections = { favorites = true }, collections_exclude = { [""] = true } } }, { __index = LW })
+    local labels = {}
+    for i, c in ipairs(cw:getFilterChips()) do labels[i] = c.label end
+    check("collections: chips", table.concat(labels, "|") == "Favorites|Hide None", table.concat(labels, "|"))
+    check("filterToString: collections", T.filterToString({ collections = { Study = true } }) == "Col: Study")
+    local e = T.listNote({ text = "x" }, { title = "T", path = "/t", collections = { "Study" } })
+    check("listNote: collections", e.book_collections[1] == "Study")
+end
+
 -- a library scan with what it knows about folders finds the same as looking at every file
 do
     local LW = T.NotesListWidget

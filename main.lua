@@ -1680,11 +1680,11 @@ local function filterToString(filter, skip_presence)
         table.sort(tags)
         table.insert(parts, "T≠ " .. table.concat(tags, ", "))
     end
-    -- Authors, series, language include / exclude
-    local meta_kinds = { "authors", "series", "languages" } -- as NotesListWidget.META_KINDS (defined later)
-    for i = 1, 3 do
+    -- Collections, authors, series, language include / exclude
+    local meta_kinds = { "collections", "authors", "series", "languages" } -- as NotesListWidget.META_KINDS (defined later)
+    for i = 1, #meta_kinds do
         local kind = meta_kinds[i]
-        local letter = kind:sub(1, 1):upper()
+        local letter = kind == "collections" and "Col" or kind:sub(1, 1):upper()
         for pi = 1, 2 do
             local k = pi == 1 and kind or (kind .. "_exclude")
             if type(filter[k]) == "table" and next(filter[k]) then
@@ -2016,15 +2016,31 @@ function NotesListWidget.dropStaleSearchOptions(af)
         end
     end
 end
--- Filters on the book's metadata: authors, series and language. Each has an "only these" key and
--- a "hide these" key (kind .. "_exclude"), as books and tags. A book without a value counts as ""
--- (shown as "None").
-NotesListWidget.META_KINDS = { "authors", "series", "languages" }
+-- Filters on the book: KOReader's collections it is in, and its authors, series and language. Each
+-- has an "only these" key and a "hide these" key (kind .. "_exclude"), as books and tags. A book
+-- without a value counts as "" (shown as "None").
+NotesListWidget.META_KINDS = { "collections", "authors", "series", "languages" }
+-- The names of KOReader's collections a book is in, sorted, or nil. KOReader keeps them by the
+-- book's real path. Read when a list opens.
+function NotesListWidget.collectionsOf(book_path)
+    local ok, ReadCollection = pcall(require, "readcollection")
+    local coll = ok and type(ReadCollection) == "table" and ReadCollection.coll
+    if type(coll) ~= "table" or type(book_path) ~= "string" then return nil end
+    local real, out = NotesListWidget.realPath(book_path), {}
+    for name, files in pairs(coll) do
+        if type(name) == "string" and type(files) == "table" and (files[real] or files[book_path]) then
+            out[#out + 1] = name
+        end
+    end
+    table.sort(out)
+    return #out > 0 and out or nil
+end
 -- The same table for the same text (it is asked for every annotation, several times per screen):
 -- don't change what it returns.
-NotesListWidget._meta_cache = { authors = {}, one = {} }
+NotesListWidget._meta_cache = { authors = {}, one = { [""] = { "" } } }
 function NotesListWidget.metaValues(note, kind)
     local cache = NotesListWidget._meta_cache
+    if kind == "collections" then return note.book_collections or cache.one[""] end
     if kind == "authors" then
         local a = note.book_authors
         local out = cache.authors[a or ""]
@@ -2046,8 +2062,13 @@ function NotesListWidget.metaValues(note, kind)
     if not cache.one[v] then cache.one[v] = { v } end
     return cache.one[v]
 end
-function NotesListWidget.metaLabel(v) return v == "" and _("None") or v end
--- whether a note passes the author / series / language filters
+function NotesListWidget.metaLabel(v, kind)
+    if v == "" then return _("None") end
+    -- KOReader's own collection has a fixed name in the file and a translated one on screen
+    if kind == "collections" and v == "favorites" then return _("Favorites") end
+    return v
+end
+-- whether a note passes the collection / author / series / language filters
 function NotesListWidget.metaMatches(af, note)
     for i = 1, #NotesListWidget.META_KINDS do
         local kind = NotesListWidget.META_KINDS[i]
@@ -2160,7 +2181,7 @@ function NotesListWidget:applyFilter()
             if match and af.books_exclude and next(af.books_exclude) then
                 if NotesListWidget.bookIn(af.books_exclude, note) then match = false end
             end
-            -- Authors, series, language
+            -- Collections, authors, series, language
             if match then match = NotesListWidget.metaMatches(af, note) end
             -- Tags include / exclude
             if match and af.tags and next(af.tags) then
@@ -2726,7 +2747,7 @@ function NotesListWidget:getFilterChips(full)
         add(_("Hide") .. " " .. setLabel(af.books_exclude, _("%d books"), full), function() af.books_exclude = nil; NotesListWidget.booksChanged(af) end)
     end
     do
-        local many = { authors = _("%d authors"), series = _("%d series"), languages = _("%d languages") }
+        local many = { collections = _("%d collections"), authors = _("%d authors"), series = _("%d series"), languages = _("%d languages") }
         for i = 1, #NotesListWidget.META_KINDS do
             local kind = NotesListWidget.META_KINDS[i]
             local pair = { kind, kind .. "_exclude" }
@@ -2734,7 +2755,7 @@ function NotesListWidget:getFilterChips(full)
                 local k = pair[pi]
                 if type(af[k]) == "table" and next(af[k]) then
                     local named = {} -- "" is "None"
-                    for v in pairs(af[k]) do named[NotesListWidget.metaLabel(v)] = true end
+                    for v in pairs(af[k]) do named[NotesListWidget.metaLabel(v, kind)] = true end
                     local label = setLabel(named, many[kind], full)
                     if k ~= kind then label = _("Hide") .. " " .. label end
                     add(label, function() af[k] = nil end)
@@ -4978,7 +4999,7 @@ function AllNotesViewer.listNote(note, book, book_tags)
     table.sort(all_tags)
     return {
         book_title = book.title, book_authors = book.authors, book_filename = book.filename, book_path = book.path,
-        book_series = book.series, book_language = book.language,
+        book_series = book.series, book_language = book.language, book_collections = book.collections,
         page = note.page, chapter = note.chapter, order = note.order,
         pos0 = note.pos0, pos1 = note.pos1,
         highlighted_text = note.text, user_note = note.notes,
@@ -4992,7 +5013,8 @@ function AllNotesViewer:showNotesForBook(book_path, book_title, raw_annotations,
     local notes_list = {}
     local book = { title = book_title, authors = book_info and book_info.authors or nil,
         filename = book_path:match("([^/\\]+)$") or book_path, path = book_path,
-        series = book_info and book_info.series, language = book_info and book_info.language }
+        series = book_info and book_info.series, language = book_info and book_info.language,
+        collections = NotesListWidget.collectionsOf(book_path) }
     local book_tags = AllNotesViewer.splitTags(book_info and book_info.tags)
     for _, note in ipairs(raw_annotations) do
         table.insert(notes_list, AllNotesViewer.listNote(note, book, book_tags))
@@ -5014,7 +5036,8 @@ function AllNotesViewer:showAllNotes(tab)
     local notes_list = {}
     for _, book_data in ipairs(all_notes_by_book) do
         local book = { title = book_data.title, authors = book_data.authors, filename = book_data.filename, path = book_data.path,
-            series = book_data.series, language = book_data.language }
+            series = book_data.series, language = book_data.language,
+            collections = NotesListWidget.collectionsOf(book_data.path) }
         local book_tags = AllNotesViewer.splitTags(book_data.tags)
         for _, note in ipairs(book_data.notes) do
             table.insert(notes_list, AllNotesViewer.listNote(note, book, book_tags))
@@ -6791,8 +6814,8 @@ function FilterScreen:build()
     if not list.single_book then
         local v, on = setSummary(af.books, af.books_exclude, book_count)
         table.insert(body, navRow(_("Books"), v, on, function() self.helpers.books() end))
-        -- authors, series, language: only when some book has one (or a filter is on)
-        local labels = { authors = _("Authors"), series = _("Series"), languages = _("Language") }
+        -- collections, authors, series, language: only when some book has one (or a filter is on)
+        local labels = { collections = _("Collections"), authors = _("Authors"), series = _("Series"), languages = _("Language") }
         for i = 1, #NotesListWidget.META_KINDS do
             local kind = NotesListWidget.META_KINDS[i]
             local exc = kind .. "_exclude"
@@ -8049,7 +8072,7 @@ function NotesListWidget:showBookPicker(on_done)
     picker.saved_inc, picker.saved_exc = before.inc, before.exc
     UIManager:show(picker)
 end
--- kind: "authors", "series" or "languages"
+-- kind: "collections", "authors", "series" or "languages"
 function NotesListWidget:showMetaPicker(kind, on_done)
     local seen, items = {}, {}
     for i = 1, #self.notes_list do
@@ -8060,7 +8083,7 @@ function NotesListWidget:showMetaPicker(kind, on_done)
             local v = vals[j]
             local it = seen[v]
             if not it then
-                it = { key = v, title = NotesListWidget.metaLabel(v), count = 0 }
+                it = { key = v, title = NotesListWidget.metaLabel(v, kind), count = 0 }
                 seen[v] = it
                 table.insert(items, it)
             end
@@ -8073,6 +8096,7 @@ function NotesListWidget:showMetaPicker(kind, on_done)
         return a.title:lower() < b.title:lower()
     end)
     local texts = {
+        collections = { _("Collections"), _("Only these collections"), _("Hide these collections"), _("Search collections") },
         authors = { _("Authors"), _("Only these authors"), _("Hide these authors"), _("Search authors") },
         series = { _("Series"), _("Only these series"), _("Hide these series"), nil },
         languages = { _("Language"), _("Only these languages"), _("Hide these languages"), nil },

@@ -1580,6 +1580,24 @@ msgstr "找不到书籍路径。"
 msgid "Unknown book"
 msgstr ""
 
+msgid "Collections"
+msgstr ""
+
+msgid "%d collections"
+msgstr ""
+
+msgid "Only these collections"
+msgstr ""
+
+msgid "Hide these collections"
+msgstr ""
+
+msgid "Search collections"
+msgstr ""
+
+msgid "Favorites"
+msgstr ""
+
 #~ msgid "1 annotation"
 #~ msgstr "1 条标注"
 
