@@ -5461,6 +5461,7 @@ function AnnotationSheet:build()
         end
         table.insert(btn_row, actionButton(goto_text, function()
             self:onClose()
+            if parent.rememberPlace then parent:rememberPlace(note) end -- the list opens here again next time
             UIManager:close(parent)
             viewer:openBookAtNote(note)
         end, true, inner - btn_gap - unit))
