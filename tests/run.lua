@@ -1307,5 +1307,29 @@ do
     LW._places = {}
 end
 
+-- Underline / Strikeout lines in the highlight's colour, as KOReader draws them
+do
+    local screen, code = real["device"].screen, T.COLORS.highlightCode
+    check("line colour: black lines on a screen without colour", T.COLORS.lineOf("underscore", "blue") == nil)
+    local asked = {}
+    T.COLORS.highlightCode = function(c) asked[#asked + 1] = c or "none"; return nil end
+    screen.isColorEnabled = function() return true end
+    check("line colour: always one on a colour screen", T.COLORS.lineOf("underscore", "blue") ~= nil and T.COLORS.lineOf("strikeout", nil) ~= nil
+        and table.concat(asked, " ") == "blue none", table.concat(asked, " "))
+    screen.isColorEnabled, T.COLORS.highlightCode = nil, code
+    local painted
+    local bb = { paintRect = function() painted = "grey" end, paintRectRGB32 = function() painted = "colour" end }
+    T.COLORS.paintLine(bb, 0, 0, 10, 1, nil)
+    check("line colour: without one, a plain black line", painted == "grey")
+    local plain = plugin.toNote({ text = "x", drawer = "underscore", datetime = "d" }, 1)
+    local blue = plugin.toNote({ text = "x", drawer = "underscore", color = "blue", datetime = "d" }, 1)
+    check("line colour: a highlight without a colour is marked", plain.no_color == true and blue.no_color == nil)
+    check("line colour: the list keeps the mark", plugin.listNote(plain, { path = "/b" }, {}).no_color == true
+        and plugin.listNote(blue, { path = "/b" }, {}).no_color == nil)
+    local old = T.legacyNotes({ highlight = { [1] = { { datetime = "d", drawer = "strikeout", text = "t", pos0 = "/a", pos1 = "/b" } } },
+        bookmarks = { { datetime = "d", highlighted = true, notes = "t", page = "/a", pos0 = "/a", pos1 = "/b" } } })
+    check("line colour: old-format books too", #old == 1 and old[1].drawer == "strikeout" and old[1].no_color == true, #old)
+end
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

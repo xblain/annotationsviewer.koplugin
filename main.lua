@@ -478,6 +478,23 @@ local function getHighlightColor(color)
     end
     return BlitBuffer.COLOR_GRAY
 end
+-- The colour of an Underline or Strikeout line, as KOReader draws it in the book: the highlight's
+-- own; without one, dark grey for Underline and black for Strikeout. nil on a screen without
+-- colour: the lines stay black there, as a yellow one would hardly show.
+function COLORS.lineOf(drawer, color)
+    if not (Screen.isColorEnabled and Screen:isColorEnabled()) then return nil end
+    local code = COLORS.highlightCode(color)
+    local c = code and BlitBuffer.colorFromString and BlitBuffer.colorFromString(code)
+    return c or (drawer == "underscore" and BlitBuffer.COLOR_GRAY_4 or BlitBuffer.COLOR_BLACK)
+end
+-- Night mode inverts the whole screen: a real colour is drawn inverted, so it comes out right.
+function COLORS.paintLine(bb, x, y, w, h, c)
+    if not c or not bb.paintRectRGB32 or not BlitBuffer.isColor8 or BlitBuffer.isColor8(c) then
+        bb:paintRect(x, y, w, h, c or BlitBuffer.COLOR_BLACK)
+    else
+        bb:paintRectRGB32(x, y, w, h, Screen.night_mode and c:invert() or c)
+    end
+end
 local function isNoBackgroundStyle(drawer)
     if not drawer then return false end
     local d = drawer:lower()
@@ -737,15 +754,17 @@ local function createJustifiedLine(text, face, target_width, fgcolor)
     end
     return hg
 end
-local StrikeoutLineWidget = InputContainer:extend{ width = nil, height = nil, y_offset = nil }
+-- color (both): see COLORS.lineOf
+local StrikeoutLineWidget = InputContainer:extend{ width = nil, height = nil, y_offset = nil, color = nil }
 function StrikeoutLineWidget:init() self.dimen = Geom:new{ w = self.width, h = self.height } end
 function StrikeoutLineWidget:paintTo(bb, x, y)
-    bb:paintRect(x, y + (self.y_offset or math.floor(self.height / 2)), self.width, Size.line.medium, BlitBuffer.COLOR_BLACK)
+    COLORS.paintLine(bb, x, y + (self.y_offset or math.floor(self.height / 2)), self.width, Size.line.medium, self.color)
 end
-local UnderlineWidget = InputContainer:extend{ width = nil, height = nil }
+local UnderlineWidget = InputContainer:extend{ width = nil, height = nil, color = nil }
 function UnderlineWidget:init() self.dimen = Geom:new{ w = self.width, h = self.height } end
 function UnderlineWidget:paintTo(bb, x, y)
-    bb:paintRect(x, y + self.height - Size.line.medium, self.width, Size.line.medium, BlitBuffer.COLOR_BLACK)
+    local h = self.color and Size.line.thick or Size.line.medium -- a coloured line as thick as KOReader's
+    COLORS.paintLine(bb, x, y + self.height - h, self.width, h, self.color)
 end
 local NoteItemWidget = InputContainer:extend{ width = nil, note = nil, show_parent = nil, is_last = false, is_preview = false, disable_tap = false, skip_title = false, skip_info = false }
 -- Search without capitals in every language, as KOReader's own search does (Utf8Proc folds
@@ -1365,6 +1384,7 @@ function NoteItemWidget:init()
     local show_strikeout = drawer == "strikeout"
     local show_underline = drawer == "underscore"
     local no_background = isNoBackgroundStyle(drawer)
+    local line_color = no_background and COLORS.lineOf(drawer, not self.note.no_color and self.note.color or nil) or nil
 
     local bg_color = BlitBuffer.COLOR_WHITE
     if drawer == "invert" then
@@ -1478,10 +1498,10 @@ function NoteItemWidget:init()
                     },
                 }
                 if show_strikeout then
-                    table.insert(overlap_items, StrikeoutLineWidget:new{ width = total_w, height = total_h, y_offset = math.floor(total_h / 2) })
+                    table.insert(overlap_items, StrikeoutLineWidget:new{ width = total_w, height = total_h, y_offset = math.floor(total_h / 2), color = line_color })
                 end
                 if show_underline then
-                    table.insert(overlap_items, UnderlineWidget:new{ width = total_w, height = total_h })
+                    table.insert(overlap_items, UnderlineWidget:new{ width = total_w, height = total_h, color = line_color })
                 end
                 line_container = OverlapGroup:new{ dimen = Geom:new{ w = total_w, h = total_h }, unpack(overlap_items) }
             else
@@ -4236,8 +4256,9 @@ end
 
 -- On-disk copy of the caches above, so a KOReader restart doesn't mean parsing every
 -- book's sidecar again. Bump CACHE_VERSION whenever the cached data's shape changes.
-local CACHE_VERSION = 6 -- 3: bookmarks and page labels are kept; 4: old-format books marked legacy, with notes;
-                        -- 5: book info keeps series and language; 6: the date of the last edit
+local CACHE_VERSION = 7 -- 3: bookmarks and page labels are kept; 4: old-format books marked legacy, with notes;
+                        -- 5: book info keeps series and language; 6: the date of the last edit;
+                        -- 7: highlights without a colour are marked
 local _persist = nil        -- LuaSettings object, loaded on the first scan
 local _persist_dirty = false
 local _persist_count = 0
@@ -4675,6 +4696,7 @@ function AllNotesViewer.toNote(item, idx)
         pos0 = item.pos0, pos1 = item.pos1,
         chapter = item.chapter or "", text = item.text or "", notes = item.note or "",
         datetime = item.datetime or "", drawer = item.drawer, color = item.color or "yellow",
+        no_color = not item.color or nil, -- KOReader draws its Underline / Strikeout line in grey / black
         tags = item.tags, keywords = item.keywords, edited = item.datetime_updated,
     }
 end
@@ -4769,6 +4791,7 @@ function AllNotesViewer.legacyNotes(data)
                         datetime = bm.datetime or "",
                         -- without its highlight entry KOReader uses the default style (lighten, yellow)
                         drawer = hl and hl.drawer or "lighten", color = hl and hl.color or "yellow",
+                        no_color = hl and not hl.color or nil,
                         tags = hl and hl.tags, keywords = hl and hl.keywords, legacy = true,
                     })
                 end
@@ -4791,7 +4814,7 @@ function AllNotesViewer.legacyNotes(data)
                 table.insert(out, {
                     page = type(hl.pos0) == "table" and (tonumber(page) or page) or hl.pos0, page_label = tonumber(page), pos0 = withPage(hl.pos0, page), pos1 = withPage(hl.pos1, page),
                     chapter = hl.chapter or "", text = text, notes = "",
-                    datetime = hl.datetime or "", drawer = hl.drawer, color = hl.color or "yellow",
+                    datetime = hl.datetime or "", drawer = hl.drawer, color = hl.color or "yellow", no_color = not hl.color or nil,
                     tags = hl.tags, keywords = hl.keywords, legacy = true,
                 })
             end
@@ -5031,7 +5054,7 @@ function AllNotesViewer.listNote(note, book, book_tags)
         page = note.page, chapter = note.chapter, order = note.order,
         pos0 = note.pos0, pos1 = note.pos1,
         highlighted_text = note.text, user_note = note.notes,
-        datetime = note.datetime, edited = note.edited, drawer = note.drawer, color = note.color,
+        datetime = note.datetime, edited = note.edited, drawer = note.drawer, color = note.color, no_color = note.no_color,
         bookmark = note.bookmark, bm_text = note.bm_text, page_label = note.page_label,
         legacy = note.legacy, tags = all_tags, src = note,
     }
@@ -5114,6 +5137,7 @@ local function buildHighlightLines(text, face, width, drawer, color, max_lines, 
     elseif not isNoBackgroundStyle(drawer) then
         bg = getHighlightColor(color)
     end
+    local line_color = isNoBackgroundStyle(drawer) and COLORS.lineOf(drawer, color) or nil
     local lines, para_end = wrapText(text, face, line_width)
     local cut = max_lines and #lines > max_lines
     if cut then
@@ -5136,9 +5160,9 @@ local function buildHighlightLines(text, face, width, drawer, color, max_lines, 
         if drawer == "strikeout" or drawer == "underscore" then
             local items = { CenterContainer:new{ dimen = Geom:new{ w = total_w, h = total_h }, w } }
             if drawer == "strikeout" then
-                table.insert(items, StrikeoutLineWidget:new{ width = total_w, height = total_h, y_offset = math.floor(total_h / 2) })
+                table.insert(items, StrikeoutLineWidget:new{ width = total_w, height = total_h, y_offset = math.floor(total_h / 2), color = line_color })
             else
-                table.insert(items, UnderlineWidget:new{ width = total_w, height = total_h })
+                table.insert(items, UnderlineWidget:new{ width = total_w, height = total_h, color = line_color })
             end
             table.insert(group, OverlapGroup:new{ dimen = Geom:new{ w = total_w, h = total_h }, unpack(items) })
         else
@@ -5367,7 +5391,7 @@ function AnnotationSheet:build()
         -- same outer size for every style: the outline (when shown) takes the place of padding
         local bw = no_fill and ob or 0
         local lines, cut = buildHighlightLines(quote_text, content_face, inner - (pad_h + ob) * 2,
-            drawer, note.color, max_lines, true)
+            drawer, not note.no_color and note.color or nil, max_lines, true)
         local box = RoundedBox:new{
             true_color = not no_fill and drawer ~= "invert",
             width = inner, fill = fill or BlitBuffer.COLOR_WHITE, radius = Screen:scaleBySize(6),
@@ -6232,7 +6256,7 @@ function States.confirmDelete(note, on_delete)
             local face = select(3, getNoteFaces())
             local pad_h, pad_v, ob = Screen:scaleBySize(10), Screen:scaleBySize(8), Size.border.thin
             local lines = buildHighlightLines(cleanHighlightText(note.highlighted_text), face,
-                w - (pad_h + ob) * 2, drawer, note.color, 2, true)
+                w - (pad_h + ob) * 2, drawer, not note.no_color and note.color or nil, 2, true)
             table.insert(g, RoundedBox:new{ width = w, fill = fill or BlitBuffer.COLOR_WHITE,
                 true_color = not no_fill and drawer ~= "invert",
                 radius = Screen:scaleBySize(6), border = no_fill and ob or 0, border_color = COLORS.line,
@@ -8290,7 +8314,11 @@ function AllNotesViewer:setHighlightField(note, field, value, parent_widget, don
     end
     if updated then
         self:clearBookCache(note.book_path)
-        updateListedNote(parent_widget, note, function(n) n[field] = value; n.edited = nowStamp() end)
+        updateListedNote(parent_widget, note, function(n)
+            n[field] = value
+            if field == "color" then n.no_color = nil end
+            n.edited = nowStamp()
+        end)
         if done_text then NotesListWidget.showDialog(InfoMessage:new{ text = done_text, timeout = 1 }) end
     else
         AllNotesViewer.saveFailed()
