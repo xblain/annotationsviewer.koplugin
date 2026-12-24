@@ -1598,6 +1598,27 @@ msgstr ""
 msgid "Favorites"
 msgstr ""
 
+msgid "Last edited"
+msgstr ""
+
+msgid "Edited recently"
+msgstr ""
+
+msgid "Edited long ago"
+msgstr ""
+
+msgid "Edited: %s"
+msgstr ""
+
+msgid "Most recently edited first."
+msgstr ""
+
+msgid "Edited longest ago first."
+msgstr ""
+
+msgid "One that was never edited goes by its own date."
+msgstr ""
+
 #~ msgid "1 annotation"
 #~ msgstr "1 条标注"
 

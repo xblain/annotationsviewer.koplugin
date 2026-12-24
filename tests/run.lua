@@ -1178,8 +1178,36 @@ do
     for i, c in ipairs(cw:getFilterChips()) do labels[i] = c.label end
     check("collections: chips", table.concat(labels, "|") == "Favorites|Hide None", table.concat(labels, "|"))
     check("filterToString: collections", T.filterToString({ collections = { Study = true } }) == "Col: Study")
-    local e = T.listNote({ text = "x" }, { title = "T", path = "/t", collections = { "Study" } })
-    check("listNote: collections", e.book_collections[1] == "Study")
+    local e = T.listNote({ text = "x", edited = "2026-02-02" }, { title = "T", path = "/t", collections = { "Study" } })
+    check("listNote: collections and last edit", e.book_collections[1] == "Study" and e.edited == "2026-02-02")
+end
+
+-- sort by last edited
+do
+    local LW, SS, IW = T.NotesListWidget, T.SortState, T.NoteItemWidget
+    local function en(id, made, edited) return { book_title = "B", book_path = "/b", highlighted_text = id, datetime = made, edited = edited } end
+    local elist = { en("new", "2026-03-01 10:00:00"), en("old, edited last", "2026-01-01 10:00:00", "2026-04-01 09:00:00"),
+        en("edited before", "2026-01-02 10:00:00", "2026-02-01 10:00:00") }
+    local function inOrder(rule, single)
+        local l = { elist[3], elist[1], elist[2] }
+        LW:sortNotesList(l, rule, single)
+        return l[1].highlighted_text .. "|" .. l[2].highlighted_text .. "|" .. l[3].highlighted_text
+    end
+    check("last edited: most recent first", inOrder("edited:desc", false) == "old, edited last|new|edited before", inOrder("edited:desc", false))
+    check("last edited: one book, longest ago first", inOrder("edited:asc", true) == "edited before|new|old, edited last", inOrder("edited:asc", true))
+    check("last edited: nothing after it", SS.normView("edited:desc,book:asc", false) == "edited:desc" and SS.normView("edited:desc,pos:asc", true) == "edited:desc")
+    check("last edited: labels", T.sortModeLabel("edited:desc", false) == "Edited recently" and T.sortModeLabel("edited:asc", true) == "Edited long ago",
+        T.sortModeLabel("edited:desc", false) .. "/" .. T.sortModeLabel("edited:asc", true))
+    check("last edited: in words", SS.describe(SS.parse("edited:desc"), true):find("Most recently edited", 1, true) == 1)
+    T.setSetting("sort_mode", "edited:desc")
+    check("last edited: the list shows that date", IW.shownDate(elist[2], false) == "2026-04-01 09:00:00" and IW.shownDate(elist[1], false) == "2026-03-01 10:00:00")
+    check("last edited: marked as edited", (IW.listDate(elist[2], false) or ""):find("^Edited: ") ~= nil and not (IW.listDate(elist[1], false) or ""):find("Edited"))
+    check("last edited: scrollbar marks by month edited", LW.markKey(elist[2], false) == "2026-04")
+    T.setSetting("sort_mode", nil)
+    check("other orders show when it was made", IW.shownDate(elist[2], false) == "2026-01-01 10:00:00")
+    local n = plugin.toNote({ text = "x", drawer = "lighten", datetime = "2026-01-01", datetime_updated = "2026-01-05" }, 1)
+    local b = plugin.toNote({ page = 3, datetime = "2026-01-01", datetime_updated = "2026-01-06" }, 1)
+    check("last edited: read from the book", n.edited == "2026-01-05" and b.edited == "2026-01-06")
 end
 
 -- a library scan with what it knows about folders finds the same as looking at every file

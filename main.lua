@@ -296,7 +296,7 @@ SortState.LEGACY = {
     filename_location_asc = "file:asc,pos:asc", filename_location_desc = "file:asc,pos:desc",
     opened_recent = "opened:desc", opened_oldest = "opened:asc",
 }
-SortState.KEYS = { date = true, opened = true, author = true, book = true, file = true, pos = true, chapter = true }
+SortState.KEYS = { date = true, edited = true, opened = true, author = true, book = true, file = true, pos = true, chapter = true }
 -- Parse a rule (or an old name) into { {key=, dir=}, ... }; nil when it is not valid.
 function SortState.parse(mode)
     if type(mode) ~= "string" then return nil end
@@ -355,12 +355,14 @@ end
 -- Keys that still do something after the levels chosen so far.
 function SortState.allowedAfter(prev, single)
     -- one book: every highlight has the same author, title and file, so only date and place count
+    -- last edited is exact to the second: nothing is left to sort after it
+    if prev and prev.key == "edited" then return {} end
     if single then
-        if not prev then return { "date", "pos", "chapter" } end
+        if not prev then return { "date", "edited", "pos", "chapter" } end
         if prev.key == "chapter" then return { "date", "pos" } end
         return prev.key == "date" and { "pos" } or {}
     end
-    if not prev then return { "date", "opened", "author", "book", "file", "pos" } end
+    if not prev then return { "date", "edited", "opened", "author", "book", "file", "pos" } end
     if prev.key == "pos" then return {} end
     if prev.key == "date" then return { "author", "book", "file" } end -- a day, then the books of that day
     if prev.key == "author" then return { "opened", "book", "file", "date", "pos" } end
@@ -376,6 +378,7 @@ function SortState.view(mode, single)
         return out
     end
     local first = levels[1].key
+    if first == "edited" then return { levels[1] } end
     if first == "date" or first == "chapter" or first == "pos" then
         local keep = {}
         for _, l in ipairs(levels) do
@@ -401,6 +404,8 @@ end
 function SortState.cmp3(x, y) if x < y then return -1 elseif x > y then return 1 end return 0 end
 function SortState.keyCmp(key, a, b)
     if key == "date" then return SortState.cmp3(a.datetime or "", b.datetime or "")
+    -- never edited: the date it was made
+    elseif key == "edited" then return SortState.cmp3(a.edited or a.datetime or "", b.edited or b.datetime or "")
     elseif key == "opened" then return SortState.cmp3(SortState.opened[a.book_path or ""] or 0, SortState.opened[b.book_path or ""] or 0)
     elseif key == "author" then return SortState.cmp3(lowerCached(a.book_authors), lowerCached(b.book_authors))
     elseif key == "book" then
@@ -921,7 +926,7 @@ local function buildInfoText(note, note_wrapper, skip_title, hide_chapter) -- lu
     end
     -- the date: always, or (setting) only when the order goes by date
     local show_date = info_fields["date"] and NoteItemWidget.infoShowsDate()
-    local date_text = show_date and NoteItemWidget:formatDate(note.datetime) or ""
+    local date_text = show_date and NoteItemWidget.listDate(note, NoteItemWidget.list_single) or ""
     if date_text ~= "" then table.insert(info_parts, date_text) end
     return NoteItemWidget.infoText(table.concat(info_parts, " · "))
 end
@@ -1124,7 +1129,8 @@ getNoteInfoKey = function(note, fields_setting)
     local fields = {}
     for f in fields_setting:gmatch("[^,]+") do fields[f] = true end
     if fields["date"] and NoteItemWidget.infoShowsDate() then
-        table.insert(parts, note.datetime and note.datetime:match("^(%d+-%d+-%d+)") or "")
+        local d, edited = NoteItemWidget.shownDate(note, NoteItemWidget.list_single)
+        table.insert(parts, (edited and "e" or "") .. (d and d:match("^(%d+-%d+-%d+)") or ""))
     end
     if fields["author"] then
         table.insert(parts, note.book_authors or "")
@@ -1137,9 +1143,20 @@ end
 -- Whether the open order uses the date (then a bookmark shows its date).
 function NoteItemWidget.sortUsesDate(single)
     for _, l in ipairs(SortState.view(SortState.get(single), single)) do
-        if l.key == "date" then return true end
+        if l.key == "date" or l.key == "edited" then return true end
     end
     return false
+end
+-- The date the list shows for an annotation: when it was made or, sorted by last edited, when it
+-- was edited (second value true; one that was never edited keeps its own date).
+function NoteItemWidget.shownDate(note, single)
+    if note.edited and SortState.get(single):find("^edited:") then return note.edited, true end
+    return note.datetime, false
+end
+function NoteItemWidget.listDate(note, single)
+    local d, edited = NoteItemWidget.shownDate(note, single)
+    local text = NoteItemWidget:formatDate(d)
+    return text and edited and string.format(_("Edited: %s"), text) or text
 end
 function NoteItemWidget.bookmarkRow(note, content_width, hide_chapter, single)
     local info_face = NoteItemWidget.bookmarkFace()
@@ -1147,7 +1164,7 @@ function NoteItemWidget.bookmarkRow(note, content_width, hide_chapter, single)
     local page = NoteItemWidget.pageText(note)
     local when = NoteItemWidget.bmDate()
     local date = (when == "always" or (when == "sort" and NoteItemWidget.sortUsesDate(single)))
-        and NoteItemWidget:formatDate(note.datetime) or nil
+        and NoteItemWidget.listDate(note, single) or nil
     local left_text, right_parts = chapter, {}
     if left_text then
         if page then table.insert(right_parts, page) end
@@ -1257,9 +1274,10 @@ local function getNoteHeight(note, width, skip_title, skip_info, signature)
     local entry = _note_height_cache[id]
     if not entry or entry.sig ~= signature
             or entry.hl ~= note.highlighted_text or entry.un ~= note.user_note
+            or entry.edited ~= note.edited
             or entry.title ~= note.book_title or entry.authors ~= note.book_authors then -- edited book info
         entry = { sig = signature, hl = note.highlighted_text, un = note.user_note,
-            title = note.book_title, authors = note.book_authors }
+            edited = note.edited, title = note.book_title, authors = note.book_authors }
         _note_height_cache[id] = entry
     end
     local key = (skip_title and 2 or 0) + (skip_info and 1 or 0)
@@ -2283,6 +2301,7 @@ end
 function NotesListWidget.markKey(note, single, levels)
     levels = levels or SortState.view(SortState.get(single), single) -- the order the list really has
     local by = levels[1].key
+    if by == "edited" then return (note.edited or note.datetime or ""):sub(1, 7) end
     if single then
         for _, l in ipairs(levels) do
             if l.key == "pos" or l.key == "chapter" then return note.chapter or "" end
@@ -2549,10 +2568,11 @@ local SORT_SHORT_LABELS = {
     opened_recent = _("Last opened first"), opened_oldest = _("Longest unopened first"),
 }
 -- Names and direction words of the rule levels (shared by the tab row label and the sort dropdown)
-SortState.KEY_NAMES = { date = _("Date"), opened = _("Last opened book"), author = _("Author"), book = _("Book"),
+SortState.KEY_NAMES = { date = _("Date"), edited = _("Last edited"), opened = _("Last opened book"), author = _("Author"), book = _("Book"),
     file = _("Filename"), pos = _("Place in book"), chapter = _("Chapter") }
 SortState.DIR_NAMES = {
     date = { asc = _("Oldest first"), desc = _("Newest first") },
+    edited = { asc = _("Longest ago first"), desc = _("Most recent first") },
     opened = { asc = _("Longest ago first"), desc = _("Most recent first") },
     author = { asc = _("Author A to Z"), desc = _("Author Z to A") },
     book = { asc = _("Title A to Z"), desc = _("Title Z to A") },
@@ -2564,6 +2584,7 @@ SortState.QUICK_BOOK = {
     { _("Newest"), "date:desc" }, { _("Oldest"), "date:asc" },
     { _("Position"), "pos:asc" }, { _("Reverse position"), "pos:desc" },
     { _("Chapter, newest first"), "chapter:asc,date:desc" }, { _("Chapter, oldest first"), "chapter:asc,date:asc" },
+    { _("Last edited"), "edited:desc" },
 }
 function SortState.keyName(key, single)
     if single and key == "pos" then return _("Position") end
@@ -2576,6 +2597,7 @@ end
 SortState.SHORT = {
     -- the same words as the default order's label, so one order never has two names
     date = { asc = _("Oldest first"), desc = _("Newest first") },
+    edited = { asc = _("Edited long ago"), desc = _("Edited recently") },
     opened = { asc = _("Opened long ago"), desc = _("Opened recently") },
     author = { asc = _("Authors A–Z"), desc = _("Authors Z–A") },
     book = { asc = _("Titles A–Z"), desc = _("Titles Z–A") },
@@ -2596,8 +2618,14 @@ function SortState.revalidate(levels, single)
     end
     return out
 end
+-- Keys whose usual direction is the most recent first (that half comes first on the card).
+SortState.RECENT_FIRST = { date = true, edited = true, opened = true }
 -- One plain sentence per level: what the order is, in words.
 function SortState.describe(levels, single)
+    if levels[1] and levels[1].key == "edited" then
+        return (levels[1].dir == "desc" and _("Most recently edited first.") or _("Edited longest ago first."))
+            .. " " .. _("One that was never edited goes by its own date.")
+    end
     if single then
         local l = levels[1] or { key = "date", dir = "desc" }
         local function place(x)
@@ -2684,7 +2712,7 @@ local function sortModeLabel(mode, single)
             return v[2].dir == "desc" and _("Chapter · newest") or _("Chapter · oldest")
         end
         if l.key == "pos" then return l.dir == "asc" and _("Position") or _("Reverse position") end
-        return SortState.SHORT.date[l.dir]
+        return SortState.SHORT[l.key][l.dir]
     end
     if not SORT_MODES[mode] then
         -- a rule that can't be read sorts newest first (sortNotesList): say so
@@ -4208,8 +4236,8 @@ end
 
 -- On-disk copy of the caches above, so a KOReader restart doesn't mean parsing every
 -- book's sidecar again. Bump CACHE_VERSION whenever the cached data's shape changes.
-local CACHE_VERSION = 5 -- 3: bookmarks and page labels are kept; 4: old-format books marked legacy, with notes;
-                        -- 5: book info keeps series and language
+local CACHE_VERSION = 6 -- 3: bookmarks and page labels are kept; 4: old-format books marked legacy, with notes;
+                        -- 5: book info keeps series and language; 6: the date of the last edit
 local _persist = nil        -- LuaSettings object, loaded on the first scan
 local _persist_dirty = false
 local _persist_count = 0
@@ -4636,7 +4664,7 @@ function AllNotesViewer.toNote(item, idx)
             page = item.page or item.pageno, order = idx, page_label = label,
             chapter = item.chapter or "", text = "", notes = item.note or "",
             datetime = item.datetime or "", bookmark = true, bm_text = item.text,
-            tags = item.tags, keywords = item.keywords,
+            tags = item.tags, keywords = item.keywords, edited = item.datetime_updated,
         }
     end
     local has_highlight = item.text and item.text ~= ""
@@ -4647,7 +4675,7 @@ function AllNotesViewer.toNote(item, idx)
         pos0 = item.pos0, pos1 = item.pos1,
         chapter = item.chapter or "", text = item.text or "", notes = item.note or "",
         datetime = item.datetime or "", drawer = item.drawer, color = item.color or "yellow",
-        tags = item.tags, keywords = item.keywords,
+        tags = item.tags, keywords = item.keywords, edited = item.datetime_updated,
     }
 end
 function AllNotesViewer:convertLiveAnnotations(live)
@@ -5003,7 +5031,7 @@ function AllNotesViewer.listNote(note, book, book_tags)
         page = note.page, chapter = note.chapter, order = note.order,
         pos0 = note.pos0, pos1 = note.pos1,
         highlighted_text = note.text, user_note = note.notes,
-        datetime = note.datetime, drawer = note.drawer, color = note.color,
+        datetime = note.datetime, edited = note.edited, drawer = note.drawer, color = note.color,
         bookmark = note.bookmark, bm_text = note.bm_text, page_label = note.page_label,
         legacy = note.legacy, tags = all_tags, src = note,
     }
@@ -6375,6 +6403,8 @@ end
 -- each row filled to the edge; the chosen one has a thick black outline) and a two-part direction
 -- bar. Used by the sort card and by the Filter & sort page. Appends to group g.
 -- o = { width, side, single, levels, apply = function(new_levels), heading = function(text) }
+-- o.no_edited: no chip for Last edited unless it is the order in use (sort card: it is one of the
+-- quick picks there, and one more row of chips would make the card too tall for some screens)
 function States.sortLevels(g, o)
     local side, inner, single, levels = o.side, o.width, o.single, o.levels
     local thin = Size.border.button
@@ -6389,7 +6419,7 @@ function States.sortLevels(g, o)
         local cells = {}
         for _, dir in ipairs({ "asc", "desc" }) do
             local on = lv.dir == dir
-            if lv.key == "date" or lv.key == "opened" then dir = dir == "asc" and "desc" or "asc"; on = lv.dir == dir end
+            if SortState.RECENT_FIRST[lv.key] then dir = dir == "asc" and "desc" or "asc"; on = lv.dir == dir end
             table.insert(cells, TapBox:new{
                 FrameContainer:new{ bordersize = 0, padding = 0, margin = 0,
                     background = on and BlitBuffer.COLOR_BLACK or BlitBuffer.COLOR_WHITE,
@@ -6422,14 +6452,14 @@ function States.sortLevels(g, o)
             local keys = {}
             if n > 1 then keys[1] = { label = _("None"), on = lv == nil, callback = function() if lv then o.apply(upto(n - 1)) end end } end
             for _, k in ipairs(allowed) do
-                keys[#keys + 1] = { label = SortState.keyName(k, single), on = lv ~= nil and lv.key == k,
+                if k ~= "edited" or not o.no_edited or (lv and lv.key == k) then keys[#keys + 1] = { label = SortState.keyName(k, single), on = lv ~= nil and lv.key == k,
                     callback = function()
                         if lv and lv.key == k then return end
                         local c = upto(n - 1)
-                        c[n] = { key = k, dir = (k == "date" or k == "opened") and "desc" or "asc" }
+                        c[n] = { key = k, dir = SortState.RECENT_FIRST[k] and "desc" or "asc" }
                         for x = n + 1, #levels do c[x] = levels[x] end
                         o.apply(c)
-                    end }
+                    end } end
             end
             chipRows(keys)
             if lv then
@@ -6448,7 +6478,7 @@ function States.quickPicks(single)
     return single and SortState.QUICK_BOOK or {
         { _("Newest"), "date:desc" }, { _("Oldest"), "date:asc" }, { _("Book A–Z"), "book:asc" },
         { _("Author A–Z"), "author:asc" }, { _("Last opened book"), "opened:desc" },
-        { _("In book order"), "book:asc,pos:asc" },
+        { _("In book order"), "book:asc,pos:asc" }, { _("Last edited"), "edited:desc" },
     }
 end
 function States.sortMenu(list, on_done)
@@ -6476,7 +6506,7 @@ function States.sortMenu(list, on_done)
             -- tier 0: everything; 1: without the quick picks; 2: also without the sentence.
             -- (The chips themselves never change size.)
             -- The first tier that fits the screen is used.
-            local function make(tier, lvls)
+            local function make(tier, lvls, edited_chip)
             local levels = lvls or levels
             local g = VerticalGroup:new{ align = "left" }
             local side = Screen:scaleBySize(16)
@@ -6503,7 +6533,7 @@ function States.sortMenu(list, on_done)
                     LineWidget:new{ dimen = Geom:new{ w = inner, h = Size.line.medium }, background = COLORS.line } })
                 table.insert(g, VerticalSpan:new{ width = Screen:scaleBySize(2) })
             end
-            States.sortLevels(g, { width = inner, side = side, single = single, levels = levels,
+            States.sortLevels(g, { width = inner, side = side, single = single, levels = levels, no_edited = not edited_chip,
                 heading = heading, apply = function(c) apply(c, card) end })
             if tier < 2 then
                 table.insert(g, VerticalSpan:new{ width = Screen:scaleBySize(12) })
@@ -6524,7 +6554,8 @@ function States.sortMenu(list, on_done)
             for tier = 0, 2 do
                 if make(tier, fullest):getSize().h <= avail then use = tier; break end
             end
-            local g = make(use)
+            -- without the quick picks Last edited gets a chip under Sort by, if there is room
+            local g = make(use, nil, use > 0 and make(use, fullest, true):getSize().h <= avail)
             States.chip_overflow = false
             if make(use, fullest):getSize().h > avail then too_tall = true end
             -- a chip wider than the card (big font, narrow screen): the menu, as chips never shrink
@@ -6623,7 +6654,7 @@ function States.sortList(list, on_done)
                                 callback = function()
                                     if lv and lv.key == k then return States.sortList(list, on_done) end
                                     local c = upto(n - 1)
-                                    c[n] = { key = k, dir = (k == "date" or k == "opened") and "desc" or "asc" }
+                                    c[n] = { key = k, dir = SortState.RECENT_FIRST[k] and "desc" or "asc" }
                                     for x = n + 1, #levels do c[x] = levels[x] end
                                     apply(c)
                                 end }
@@ -8217,6 +8248,8 @@ function AllNotesViewer:showStylePicker(note, parent_widget)
     NotesListWidget.showDialog(dialog)
 end
 -- Updates the plugin's own list after a change and redraws it.
+-- The list keeps its order: sorted by last edited, an annotation you just changed stays where you
+-- are looking at it, and is first the next time the list is sorted (opened).
 local function updateListedNote(parent_widget, note, fn)
     for i, n in ipairs(parent_widget.notes_list) do
         if n == note or (n.book_path == note.book_path and itemMatchesNote(
@@ -8257,7 +8290,7 @@ function AllNotesViewer:setHighlightField(note, field, value, parent_widget, don
     end
     if updated then
         self:clearBookCache(note.book_path)
-        updateListedNote(parent_widget, note, function(n) n[field] = value end)
+        updateListedNote(parent_widget, note, function(n) n[field] = value; n.edited = nowStamp() end)
         if done_text then NotesListWidget.showDialog(InfoMessage:new{ text = done_text, timeout = 1 }) end
     else
         AllNotesViewer.saveFailed()
@@ -8426,7 +8459,7 @@ function AllNotesViewer:saveNoteEdit(note, new_note_text, parent_widget, on_fail
     end
     if updated then
         self:clearBookCache(note.book_path)
-        updateListedNote(parent_widget, note, function(n) n.user_note = value end)
+        updateListedNote(parent_widget, note, function(n) n.user_note = value; n.edited = nowStamp() end)
         NotesListWidget.showDialog(InfoMessage:new{ text = _("Note saved."), timeout = 1 })
     else
         AllNotesViewer.saveFailed(on_fail)
