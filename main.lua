@@ -1936,6 +1936,8 @@ function NotesListWidget:init()
         self:applyFilter()
     end
     self:calculatePages()
+    if first_init and self.place then self.current_page = self:pageOfPlace(self.place) end
+    self.place = nil
     if Device:hasKeys() then
         self.key_events.GotoPrevPage = { { Input.group.PgBack } }
         self.key_events.GotoNextPage = { { Input.group.PgFwd } }
@@ -1946,6 +1948,51 @@ function NotesListWidget:init()
     
     self:updatePage()
     self.initial_update = true
+end
+-- Where you were in a list: its filters and tab, and an annotation on the page you were on. Kept
+-- per list (all books, or one book by its real path) until that list is opened again; gone when
+-- KOReader restarts.
+NotesListWidget._places = {}
+function NotesListWidget.placeKey(book_path) return book_path and NotesListWidget.realPath(book_path) or "all" end
+-- note: the annotation to come back to (nil: the first one on the open page)
+function NotesListWidget:rememberPlace(note)
+    local list, index = self.filtered_notes or {}, nil
+    for i = 1, #list do if list[i] == note then index = i; break end end
+    if not index then
+        local page = self.pages and self.pages[self.current_page]
+        index = page and page[1]
+        note = index and list[index]
+    end
+    local key = NotesListWidget.placeKey(self.single_book and (self.book_path or "") or nil)
+    NotesListWidget._places[key] = { filter = NotesListWidget.deepCopy(self.active_filter), index = index, note = note }
+end
+-- The place kept for a list, once. tab: the tab the list was asked to open on; a place on another
+-- tab doesn't fit then and stays for later.
+function NotesListWidget.takePlace(book_path, tab)
+    local key = NotesListWidget.placeKey(book_path)
+    local place = NotesListWidget._places[key]
+    if not place or (tab and (place.filter and place.filter.notes_presence) ~= tab) then return nil end
+    NotesListWidget._places[key] = nil
+    return place
+end
+-- The page with that annotation (the list was read again, so it is looked up by what it is); when
+-- it is gone, the page around the same spot.
+function NotesListWidget:pageOfPlace(place)
+    local list, was, at = self.filtered_notes, place.note, nil
+    for i = 1, was and #list or 0 do
+        local n = list[i]
+        if n.book_path == was.book_path and n.datetime == was.datetime and n.bookmark == was.bookmark
+                and n.highlighted_text == was.highlighted_text and NotesListWidget.samePosition(n, was) then
+            at = i
+            break
+        end
+    end
+    at = at or math.min(place.index or 1, #list)
+    for p = 1, #self.pages do
+        local indices = self.pages[p]
+        if indices[#indices] and indices[#indices] >= at then return p end
+    end
+    return 1
 end
 -- A search that was cleared leaves no "Exact Phrase" / "Case-Sensitive" behind: they would come
 -- back with the next search, and end up in saved filters.
@@ -4068,6 +4115,10 @@ local function positionsEqual(a, b)
     return false
 end
 
+function NotesListWidget.samePosition(a, b)
+    return positionsEqual(a.page, b.page) and positionsEqual(a.pos0, b.pos0) and positionsEqual(a.pos1, b.pos1)
+end
+
 -- Does a stored or live annotation item correspond to this plugin note?
 -- Matches on date, highlighted text and position, so two highlights saved in the same
 -- second with the same text are told apart.
@@ -4398,9 +4449,16 @@ function AllNotesViewer:reloadAnnotations(list)
         pcall(_persist.flush, _persist)
     end
     _persist, _persist_dirty, _persist_count = nil, false, 0
-    local single = list and list.single_book
-    if list then list:onClose() end
-    if single then self:showCurrentBookNotes() else self:showAllNotes() end
+    -- the same list again, with its filters, tab and page: one book by its path, as that list can
+    -- be open without the book (long-press in the file browser)
+    local single, path = list and list.single_book, list and list.book_path
+    if list then
+        list:rememberPlace()
+        list:onClose()
+    end
+    if single and path then self:showBookFile(path)
+    elseif single then self:showCurrentBookNotes()
+    else self:showAllNotes() end
 end
 function AllNotesViewer:clearBookCache(book_path)
     _annotation_cache[book_path] = nil
@@ -4794,8 +4852,9 @@ function AllNotesViewer:showNotesForBook(book_path, book_title, raw_annotations,
     end
     SortState.bm_tab = nil -- a new list starts sorted for the annotation tabs (see syncSortTab)
     NotesListWidget:sortNotesList(notes_list, SortState.get(true), true)
+    local place = NotesListWidget.takePlace(book_path, tab)
     UIManager:show(NotesListWidget:new{ notes_list = notes_list, viewer = self, single_book = true, book_title = book_title,
-        active_filter = tab and { notes_presence = tab } or nil })
+        book_path = book_path, place = place, active_filter = place and place.filter or (tab and { notes_presence = tab }) or nil })
 end
 -- tab: "bookmarks" opens on the Bookmarks tab
 function AllNotesViewer:showAllNotes(tab)
@@ -4816,7 +4875,9 @@ function AllNotesViewer:showAllNotes(tab)
     end
     SortState.bm_tab = nil -- a new list starts sorted for the annotation tabs (see syncSortTab)
     NotesListWidget:sortNotesList(notes_list, SortState.get(false), false)
-    local widget = NotesListWidget:new{ notes_list = notes_list, viewer = self, active_filter = tab and { notes_presence = tab } or nil }
+    local place = NotesListWidget.takePlace(nil, tab)
+    local widget = NotesListWidget:new{ notes_list = notes_list, viewer = self, place = place,
+        active_filter = place and place.filter or (tab and { notes_presence = tab }) or nil }
     if loading then UIManager:close(loading) end
     UIManager:show(widget)
 end
@@ -6452,6 +6513,7 @@ local function deepCopy(t)
     for k, v in pairs(t) do c[k] = deepCopy(v) end
     return c
 end
+NotesListWidget.deepCopy = deepCopy
 local FilterScreen = InputContainer:extend{ list = nil, helpers = nil, covers_fullscreen = true }
 Page.watchResize(FilterScreen)
 Page.forwardGestures(FilterScreen)

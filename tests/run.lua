@@ -1094,5 +1094,41 @@ do
     UI.show = saved_show
 end
 
+-- Reload / Go to: the list opens again with its filter, tab and page
+do
+    local LW = T.NotesListWidget
+    LW._places = {}
+    local function n(i) return { book_path = "/b" .. i, datetime = "2026-01-0" .. i, highlighted_text = "t" .. i, page = i } end
+    local function pages(w) w.pages = { { 1, 2 }, { 3, 4 }, { 5 } }; return w end
+    local five = { n(1), n(2), n(3), n(4), n(5) }
+    local w = pages(setmetatable({ filtered_notes = five, current_page = 1, active_filter = { search_any = "t", notes_presence = "only" } }, { __index = LW }))
+    w:rememberPlace(five[4])
+    w.active_filter.search_any = "changed later"
+    check("place: another tab asked for: kept for later", LW.takePlace(nil, "bookmarks") == nil)
+    check("place: per list", LW.takePlace("/b1") == nil)
+    local place = LW.takePlace(nil)
+    check("place: filter and tab", place and place.filter.search_any == "t" and place.filter.notes_presence == "only")
+    check("place: used once", LW.takePlace(nil) == nil)
+    local again = pages(setmetatable({ filtered_notes = { n(1), n(2), n(3), n(4), n(5) } }, { __index = LW }))
+    check("place: the page with that annotation (read again)", again:pageOfPlace(place) == 2)
+    again.filtered_notes[4].highlighted_text = "gone"
+    check("place: annotation gone: around the same spot", again:pageOfPlace(place) == 2)
+    check("place: empty list", setmetatable({ filtered_notes = {}, pages = { {} } }, { __index = LW }):pageOfPlace(place) == 1)
+    w.current_page = 3
+    w:rememberPlace()
+    place = LW.takePlace(nil)
+    check("place: without an annotation, the open page", place.note == five[5] and again:pageOfPlace(place) == 3)
+    -- Reload in a one-book list opened in the file browser (no book open)
+    local opened, closed
+    local viewer = setmetatable({ ui = {}, showBookFile = function(_, p, tab) opened = { p, tab } end,
+        showAllNotes = function() opened = { "all" } end, showCurrentBookNotes = function() opened = { "current" } end }, { __index = plugin })
+    local one = pages(setmetatable({ single_book = true, book_path = "/b1", filtered_notes = five, current_page = 2,
+        onClose = function() closed = true end }, { __index = LW }))
+    viewer:reloadAnnotations(one)
+    check("reload: the same book opens again", closed and opened and opened[1] == "/b1", opened and opened[1])
+    check("reload: with its place", (LW.takePlace("/b1") or {}).note == five[3])
+    LW._places = {}
+end
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)
