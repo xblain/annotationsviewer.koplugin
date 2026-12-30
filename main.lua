@@ -949,6 +949,7 @@ local function buildInfoText(note, note_wrapper, skip_title, hide_chapter) -- lu
     if date_text ~= "" then table.insert(info_parts, date_text) end
     return NoteItemWidget.infoText(table.concat(info_parts, " · "))
 end
+NoteItemWidget.ownInfoText = buildInfoText -- see getNoteHeight
 
 -- "1." or "12" on its own reads oddly; show it as "Chapter 1"
 function NoteItemWidget.chapterLabel(chapter)
@@ -1288,14 +1289,34 @@ local function getLayoutSignature(width)
     }, "|")
 end
 
+-- Another plugin can add its own text to the info row by replacing buildInfoText (KOnnotation
+-- Suite: category and label). That text can change while the annotation stays the same, so a height
+-- only counts for the text it was measured with. The text goes by book, style and colour, so it is
+-- asked for once for each of those every time the pages are worked out (paginate empties the table).
+NoteItemWidget._added_info = {}
+function NoteItemWidget.addedInfo(note)
+    if note.bookmark then return nil end
+    local key = (note.book_path or "") .. "|" .. (note.drawer or "") .. "|" .. (note.color or "")
+    local info = NoteItemWidget._added_info[key]
+    if not info then
+        -- no chapter or edit date: the same answer whichever annotation is asked about first
+        local probe = { book_path = note.book_path, drawer = note.drawer, color = note.color, datetime = note.datetime }
+        local own
+        info, own = buildInfoText(probe) or "", NoteItemWidget.ownInfoText(probe)
+        if own ~= "" and info:sub(-#own) == own then info = info:sub(1, -#own - 1) end
+        NoteItemWidget._added_info[key] = info
+    end
+    return info
+end
 local function getNoteHeight(note, width, skip_title, skip_info, signature)
     local id = note.src or note
     local entry = _note_height_cache[id]
-    if not entry or entry.sig ~= signature
+    local info = buildInfoText ~= NoteItemWidget.ownInfoText and NoteItemWidget.addedInfo(note) or nil
+    if not entry or entry.sig ~= signature or entry.info ~= info
             or entry.hl ~= note.highlighted_text or entry.un ~= note.user_note
             or entry.edited ~= note.edited
             or entry.title ~= note.book_title or entry.authors ~= note.book_authors then -- edited book info
-        entry = { sig = signature, hl = note.highlighted_text, un = note.user_note,
+        entry = { sig = signature, info = info, hl = note.highlighted_text, un = note.user_note,
             edited = note.edited, title = note.book_title, authors = note.book_authors }
         _note_height_cache[id] = entry
     end
@@ -2370,6 +2391,7 @@ function NotesListWidget:paginate()
     local prev_mark_key
     NoteItemWidget.measure_hide_chapter = (self.single_book and NoteItemWidget.showHeadings()) and true or false
     local layout_sig = getLayoutSignature(note_width)
+    NoteItemWidget._added_info = {} -- see addedInfo
     local prev_chapter = nil
     for i, note in ipairs(self.filtered_notes) do
         local is_first_on_page = (#current_page_notes == 0)

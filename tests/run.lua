@@ -1268,6 +1268,34 @@ do
     open()
     check("heights: opening again measures nothing", open() == 0, measured)
     check("heights: a new book title is measured", open("Another title altogether") > 0)
+    -- KOnnotation Suite replaces buildInfoText to put its label in front of the info row
+    local idx, own
+    for i = 1, 60 do
+        local n, v = debug.getupvalue(plugin.editNote, i)
+        if n == "buildInfoText" then idx, own = i, v end
+    end
+    local label = "a"
+    check("heights: open again before the label", open("Another title altogether") == 0)
+    debug.setupvalue(plugin.editNote, idx, function(...) return label .. own(...) end)
+    check("heights: another plugin's label is measured", open("Another title altogether") > 0)
+    check("heights: the same label measures nothing", open("Another title altogether") == 0)
+    do -- asked for once per book, style and colour
+        local asked, N = 0, T.NoteItemWidget
+        debug.setupvalue(plugin.editNote, idx, function(...) asked = asked + 1; return label .. own(...) end)
+        N._added_info = {}
+        local a = N.addedInfo({ book_path = "/t", drawer = "lighten", color = "red", datetime = "2026-01-01", chapter = "One" })
+        local b = N.addedInfo({ book_path = "/t", drawer = "lighten", color = "red", datetime = "2026-02-02", chapter = "Two" })
+        check("added info: asked once for the same book, style and colour", asked == 1 and a == "a" and b == "a", asked)
+        N.addedInfo({ book_path = "/t", drawer = "lighten", color = "blue", datetime = "2026-01-01" })
+        N.addedInfo({ book_path = "/t", drawer = "invert", color = "red", datetime = "2026-01-01" })
+        N.addedInfo({ book_path = "/u", drawer = "lighten", color = "red", datetime = "2026-01-01" })
+        check("added info: asked again for another colour, style or book", asked == 4, asked)
+        check("added info: none for a bookmark", N.addedInfo({ bookmark = true }) == nil and asked == 4)
+    end
+    label = "b"
+    check("heights: a changed label is measured", open("Another title altogether") > 0)
+    debug.setupvalue(plugin.editNote, idx, own)
+    check("heights: without the label again", open("Another title altogether") > 0 and open("Another title altogether") == 0)
     TW.new = orig_new
 end
 
