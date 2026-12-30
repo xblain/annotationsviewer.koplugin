@@ -1359,6 +1359,24 @@ do
     check("line colour: old-format books too", #old == 1 and old[1].drawer == "strikeout" and old[1].no_color == true, #old)
 end
 
+-- a one-line note stays as high as the icon in front of it, also with a negative line spacing
+do
+    local function up(fn, name) for i = 1, 60 do local n, v = debug.getupvalue(fn, i); if n == name then return v end end end
+    local measure = up(up(T.NotesListWidget.paginate, "getNoteHeight"), "measureNoteHeight")
+    local function noteHeight(extra)
+        local n = { highlighted_text = "text", book_title = "T", chapter = "", datetime = "", drawer = "lighten", color = "red" }
+        for k, v in pairs(extra or {}) do n[k] = v end
+        local without = measure(n, 500, true, true)
+        n.user_note = "mine"
+        return measure(n, 500, true, true) - without
+    end
+    local plain = noteHeight()
+    T.setSetting("line_spacing", -8)
+    local tight = noteHeight()
+    T.setSetting("line_spacing", nil)
+    check("heights: a one-line note with a negative line spacing", plain > 0 and tight == plain, tostring(plain) .. " " .. tostring(tight))
+end
+
 -- what KOReader counts an annotation as (for the note / highlight counts)
 check("item type", plugin.itemType({}) == "bookmark" and plugin.itemType({ note = "n" }) == "bookmark"
     and plugin.itemType({ drawer = "lighten" }) == "highlight" and plugin.itemType({ drawer = "lighten", note = "n" }) == "note")

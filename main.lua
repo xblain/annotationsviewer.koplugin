@@ -1246,7 +1246,7 @@ local function measureNoteHeight(note, width, skip_title, skip_info)
         local n = #wrapText(note.highlighted_text or "", content_face, line_width)
         local max_lines = getTruncateLines() or math.huge
         if n > max_lines then n = max_lines end
-        h = h + n * (line_h + 2 + NoteItemWidget.lineSpacing()) -- each line has 1px padding above and below, plus the line spacing
+        h = h + n * math.max(2, line_h + 2 + NoteItemWidget.lineSpacing()) -- each line has 1px padding above and below, plus the line spacing
     end
     if note_wrapper:hasUserNote() then
         -- a bookmark's note sits where a highlight's text would: the info margin below its line
@@ -1263,8 +1263,11 @@ local function measureNoteHeight(note, width, skip_title, skip_info)
         if note.bookmark then wrap_w = content_width - NoteItemWidget.bookmarkIndent() end
         local n = math.min(#wrapText(note.user_note, note_face, wrap_w), NoteItemWidget.noteLinesMax())
         local ls = NoteItemWidget.lineSpacing()
-        if ls < 0 then h = h + math.max(note_line_h + ls, n * (note_line_h + ls))
-        else h = h + math.max(note_line_h, n * note_line_h + (n - 1) * ls) end
+        local text_h = 0
+        if n > 0 then text_h = ls < 0 and n * math.max(2, note_line_h + ls) or n * note_line_h + (n - 1) * ls end
+        -- the icon in front of the note keeps its full height, also with a negative line spacing
+        if not note.bookmark or NoteItemWidget.bmNoteIcon() then text_h = math.max(note_line_h, text_h) end
+        h = h + text_h
     end
     return h
 end
