@@ -8452,6 +8452,12 @@ function AllNotesViewer:editNote(note, parent_widget, on_done, start_text)
     NotesListWidget.showDialog(input_dialog)
     input_dialog:onShowKeyboard()
 end
+-- What KOReader counts an annotation as. Worked out here, as KOReader's own function for it moved
+-- (ReaderBookmark.getBookmarkType, gone from there after 2026.07).
+function AllNotesViewer.itemType(item)
+    if not item.drawer then return "bookmark" end
+    return item.note and "note" or "highlight"
+end
 -- on_fail: run after the "could not save" message is closed (editNote reopens with the text).
 function AllNotesViewer:saveNoteEdit(note, new_note_text, parent_widget, on_fail)
     if not note.book_path or AllNotesViewer.legacyBlocked(note) then return end
@@ -8463,13 +8469,12 @@ function AllNotesViewer:saveNoteEdit(note, new_note_text, parent_widget, on_fail
         if index then
             -- same steps as ReaderBookmark:setBookmarkNote()
             local item = ui.annotation.annotations[index]
-            local getType = ui.bookmark and ui.bookmark.getBookmarkType
-            local type_before = getType and getType(item)
+            local type_before = AllNotesViewer.itemType(item)
             item.note = value
             if ui.highlight and ui.highlight.writePdfAnnotation then
                 ui.highlight:writePdfAnnotation("content", item, value or "")
             end
-            local type_after = getType and getType(item)
+            local type_after = AllNotesViewer.itemType(item)
             if type_before == "highlight" and type_after == "note" then
                 ui:handleEvent(Event:new("AnnotationsModified", { item, nb_highlights_added = -1, nb_notes_added = 1 }))
             elseif type_before == "note" and type_after == "highlight" then

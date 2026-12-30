@@ -1331,5 +1331,9 @@ do
     check("line colour: old-format books too", #old == 1 and old[1].drawer == "strikeout" and old[1].no_color == true, #old)
 end
 
+-- what KOReader counts an annotation as (for the note / highlight counts)
+check("item type", plugin.itemType({}) == "bookmark" and plugin.itemType({ note = "n" }) == "bookmark"
+    and plugin.itemType({ drawer = "lighten" }) == "highlight" and plugin.itemType({ drawer = "lighten", note = "n" }) == "note")
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)
