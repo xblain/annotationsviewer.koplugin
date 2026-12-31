@@ -1377,6 +1377,22 @@ do
     check("heights: a one-line note with a negative line spacing", plain > 0 and tight == plain, tostring(plain) .. " " .. tostring(tight))
 end
 
+-- the same saved order can show the date in one kind of list and not in the other: heights are kept apart
+do
+    local function up(fn, name) for i = 1, 60 do local n, v = debug.getupvalue(fn, i); if n == name then return v end end end
+    local sig = up(T.NotesListWidget.paginate, "getLayoutSignature")
+    local N, was = T.NoteItemWidget, T.NoteItemWidget.list_single
+    T.setSetting("sort_mode", "book:asc")
+    T.setSetting("sort_mode_book", "book:asc")
+    N.list_single = true
+    local one = sig(500)
+    N.list_single = false
+    check("heights: one book and all books are kept apart", one ~= sig(500))
+    N.list_single = was
+    T.setSetting("sort_mode", nil)
+    T.setSetting("sort_mode_book", nil)
+end
+
 -- what KOReader counts an annotation as (for the note / highlight counts)
 check("item type", plugin.itemType({}) == "bookmark" and plugin.itemType({ note = "n" }) == "bookmark"
     and plugin.itemType({ drawer = "lighten" }) == "highlight" and plugin.itemType({ drawer = "lighten", note = "n" }) == "note")
